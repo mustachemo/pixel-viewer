@@ -10,6 +10,7 @@ import numpy as np
 import pytest
 from PySide6.QtCore import QPoint, QPointF, Qt
 from PySide6.QtGui import QWheelEvent
+from PySide6.QtTest import QTest
 
 # Local
 from pixel_viewer.canvas import PixelCanvas
@@ -175,6 +176,87 @@ def test_wasd_pans(canvas: PixelCanvas, make_image, qtbot) -> None:
     after = canvas.screen_to_image(QPointF(400, 300))
     assert after.x() == pytest.approx(before.x() + 0.25 * 800 / canvas.zoom)
     assert after.y() == before.y()
+
+
+# ==================================== Crops ================================== #
+def _drag(canvas: PixelCanvas, start: QPoint, end: QPoint, *, shift: bool = False) -> None:
+    """Exercise a complete pointer gesture in widget coordinates."""
+    modifier = Qt.KeyboardModifier.ShiftModifier if shift else Qt.KeyboardModifier.NoModifier
+    QTest.mousePress(canvas, Qt.MouseButton.LeftButton, modifier, start)
+    QTest.mouseMove(canvas, end)
+    QTest.mouseRelease(canvas, Qt.MouseButton.LeftButton, modifier, end)
+
+
+def test_crops_clip_reverse_drags_and_ignore_clicks(canvas: PixelCanvas, make_image) -> None:
+    """Map the letterboxed 1.5× view to whole, end-exclusive pixel bounds."""
+    canvas.set_image(make_image(color_image(400, 400)))
+    canvas.set_crop_mode(True)
+    _drag(canvas, QPoint(40, 50), QPoint(150, 90))
+    _drag(canvas, QPoint(130, 30), QPoint(130, 30))
+    assert canvas.crop_boxes == ()
+
+    _drag(canvas, QPoint(250, 150), QPoint(50, -10))
+    _drag(canvas, QPoint(697, 597), QPoint(698, 598))
+    assert canvas.crop_boxes == ((0, 0, 100, 100), (398, 398, 399, 399))
+
+
+def test_nested_crops_move_resize_and_undo(canvas: PixelCanvas, make_image) -> None:
+    """Editing a nested box leaves its parent unchanged and respects image edges."""
+    canvas.set_image(make_image(color_image(800, 600)))
+    canvas.set_crop_mode(True)
+    _drag(canvas, QPoint(10, 10), QPoint(210, 210))
+    _drag(canvas, QPoint(50, 50), QPoint(100, 100), shift=True)
+    assert canvas.crop_boxes == ((10, 10, 210, 210), (50, 50, 100, 100))
+    _drag(canvas, QPoint(100, 100), QPoint(120, 140))
+    assert canvas.crop_boxes[1] == (50, 50, 120, 140)
+    _drag(canvas, QPoint(80, 80), QPoint(795, 590))
+    assert canvas.crop_boxes[1] == (730, 510, 800, 600)
+    canvas.delete_crop()
+    assert canvas.crop_boxes == ((10, 10, 210, 210),)
+    canvas.undo_crop()
+    canvas.undo_crop()
+    assert canvas.crop_boxes[1] == (50, 50, 120, 140)
+
+
+def test_can_move_a_tiny_crop_by_its_center(canvas: PixelCanvas, make_image) -> None:
+    """Corner targets should not swallow the entire interior of a small box."""
+    canvas.set_image(make_image(color_image(800, 600)))
+    canvas.set_crop_mode(True)
+    _drag(canvas, QPoint(10, 10), QPoint(14, 14))
+    _drag(canvas, QPoint(12, 12), QPoint(40, 60))
+    assert canvas.crop_boxes == ((38, 58, 42, 62),)
+
+
+def test_crop_preview_cancel_and_normal_panning(canvas: PixelCanvas, make_image) -> None:
+    """A cancelled drag does not commit, even when the button is later released."""
+    canvas.set_image(make_image(color_image(800, 600)))
+    canvas.zoom_by_steps(1)
+    canvas.set_crop_mode(True)
+    QTest.mousePress(canvas, Qt.MouseButton.LeftButton, pos=QPoint(200, 100))
+    QTest.mouseMove(canvas, QPoint(400, 300))
+    assert canvas.crop_boxes == ((300, 200, 400, 300),)
+    canvas.cancel_crop_drag()
+    QTest.mouseRelease(canvas, Qt.MouseButton.LeftButton, pos=QPoint(400, 300))
+    assert not canvas.crop_boxes
+    canvas.set_crop_mode(False)
+    _drag(canvas, QPoint(400, 300), QPoint(360, 300))
+    assert canvas.pixel_at(QPointF(400, 300)) == (420, 300)
+
+
+def test_crop_overlay_tracks_view(canvas: PixelCanvas, make_image) -> None:
+    """The rendered box follows the same pixel after a zoom, pan and resize."""
+    canvas.set_image(make_image(color_image(800, 600)))
+    canvas.set_crop_mode(True)
+    _drag(canvas, QPoint(320, 250), QPoint(480, 350))
+    canvas.zoom_by_steps(1)
+    canvas.pan_by_fraction(0.1, 0)
+    canvas.resize(700, 500)
+    point = canvas.image_to_screen(QPointF(320, 300))
+    frame = canvas.grab().toImage()
+    sample = (point * frame.devicePixelRatio()).toPoint()
+    canvas.set_crop_mode(False)
+    assert frame.pixelColor(sample) != canvas.grab().toImage().pixelColor(sample)
+    assert canvas.crop_boxes == ((320, 250, 480, 350),)
 
 
 # =================================== Painting ================================ #
