@@ -30,7 +30,7 @@ from PySide6.QtGui import (
 from PySide6.QtWidgets import QWidget
 
 # Local
-from pixel_viewer.images import LoadedImage, SourceVersion
+from pixel_viewer.images import LoadedImage, SourceVersion, render_display
 
 # ================================== Constants ================================ #
 ZOOM_STEPS = (1, 2, 3, 4, 6, 8, 12, 16, 24, 32, 48, 64, 96, 128)
@@ -47,6 +47,7 @@ GLYPH_CACHE_LIMIT = 4096
 CROP_HANDLE_RADIUS = 6
 CROP_UNDO_LIMIT = 100
 CROP_COLOR = QColor(61, 214, 140)
+RULER_COLOR = QColor(92, 196, 255)
 
 BACKGROUND_COLOR = QColor(18, 20, 26)
 GRID_COLOR = QColor(70, 70, 70)
@@ -94,6 +95,7 @@ class PixelCanvas(QWidget):
     cursor_moved = Signal(object)
     view_changed = Signal()
     crops_changed = Signal()
+    ruler_changed = Signal(object)
 
     def __init__(self, parent: QWidget | None = None) -> None:
         """Creates an empty canvas.
@@ -108,9 +110,14 @@ class PixelCanvas(QWidget):
         self.setAttribute(Qt.WidgetAttribute.WA_OpaquePaintEvent)
 
         self._image: LoadedImage | None = None
-        self._color_qimage: QImage | None = None
-        self._gray_qimage: QImage | None = None
-        self._prefer_gray = False
+        self._display_buffer: np.ndarray | None = None
+        self._display_qimage: QImage | None = None
+        self._channel = "rgb"
+        self._mask_mode = "auto"
+        self._range_mode = "full"
+        self._display_vmin: float | None = None
+        self._display_vmax: float | None = None
+        self._gamma = 1.0
         self._is_fit = True
         self._step_zoom = 1.0
         self._center = QPointF()
@@ -122,6 +129,9 @@ class PixelCanvas(QWidget):
         self._folder_boxes: dict[Path, tuple[SourceVersion | None, tuple[CropBox, ...]]] = {}
         self._selected: int | None = None
         self._undo: deque[tuple[tuple[CropBox, ...], int | None]] = deque(maxlen=CROP_UNDO_LIMIT)
+        self._ruler_mode = False
+        self._ruler_dragging = False
+        self._ruler_points: tuple[tuple[int, int], tuple[int, int]] | None = None
         self._wheel_accumulator = 0.0
         self._pinch_accumulator = 0.0
         self._glyph_cache: dict[tuple[str, int, bool, int, float], QPixmap] = {}
@@ -151,8 +161,40 @@ class PixelCanvas(QWidget):
 
     @property
     def is_gray(self) -> bool:
-        """True when showing the grayscale view; single-channel images are always shown this way."""
-        return self._prefer_gray or (self._image is not None and self._image.is_single_channel)
+        """True when showing one value per cell (grayscale, single-channel, or an isolated channel)."""
+        return self._channel != "rgb" or (self._image is not None and self._image.is_single_channel)
+
+    @property
+    def channel(self) -> str:
+        """Active display channel: ``rgb``, ``gray``, ``r``, ``g``, ``b``, or ``a``."""
+        return self._channel
+
+    @property
+    def mask_mode(self) -> str:
+        """Label mask coloring override: ``auto``, ``mask``, or ``gray``."""
+        return self._mask_mode
+
+    @property
+    def range_mode(self) -> str:
+        """Display range mode: ``full``, ``auto``, or ``manual``."""
+        return self._range_mode
+
+    @property
+    def gamma(self) -> float:
+        """Display gamma (1.0 is linear)."""
+        return self._gamma
+
+    @property
+    def selected_crop_box(self) -> CropBox | None:
+        """The selected crop box, or None when nothing is selected."""
+        if self._selected is None or self._selected >= len(self.crop_boxes):
+            return None
+        return self.crop_boxes[self._selected]
+
+    @property
+    def ruler_points(self) -> tuple[tuple[int, int], tuple[int, int]] | None:
+        """Current ruler endpoints ``((x0, y0), (x1, y1))`` in image pixels, or None."""
+        return self._ruler_points
 
     def set_gray(self, gray: bool) -> None:
         """Chooses the grayscale (one value per cell) or original (R, G, B values) view.
@@ -160,9 +202,54 @@ class PixelCanvas(QWidget):
         Args:
             gray: Show grayscale when True. Ignored for single-channel images, which have no color view.
         """
-        self._prefer_gray = gray
+        self.set_display_options(channel="gray" if gray else "rgb")
+
+    def set_display_options(
+        self,
+        *,
+        channel: str | None = None,
+        mask_mode: str | None = None,
+        range_mode: str | None = None,
+        vmin: float | None = None,
+        vmax: float | None = None,
+        gamma: float | None = None,
+    ) -> None:
+        """Updates non-destructive display settings and rebuilds the painted buffer."""
+        if channel is not None:
+            self._channel = channel
+        if mask_mode is not None:
+            self._mask_mode = mask_mode
+        if range_mode is not None:
+            self._range_mode = range_mode
+        if vmin is not None:
+            self._display_vmin = vmin
+        if vmax is not None:
+            self._display_vmax = vmax
+        if gamma is not None:
+            self._gamma = max(0.05, float(gamma))
+        self._rebuild_display()
         self.update()
         self.view_changed.emit()
+
+    def _rebuild_display(self) -> None:
+        """Renders the active uint8 display buffer and wraps it in a QImage."""
+        if self._image is None:
+            self._display_buffer = None
+            self._display_qimage = None
+            return
+        buffer = render_display(
+            self._image,
+            channel=self._channel,
+            mask_mode=self._mask_mode,
+            range_mode=self._range_mode,
+            vmin=self._display_vmin,
+            vmax=self._display_vmax,
+            gamma=self._gamma,
+        )
+        width, height = self._image.size
+        # * Hold a reference to ``buffer`` so QImage never reads freed memory.
+        self._display_buffer = buffer
+        self._display_qimage = QImage(buffer.data, width, height, buffer.strides[0], QImage.Format.Format_BGR888)
 
     def set_image(self, image: LoadedImage, keep_view: bool = False) -> None:
         """Shows a new image.
@@ -183,18 +270,11 @@ class PixelCanvas(QWidget):
             self.crop_boxes = boxes if version == image.version else ()
             self._selected = None
             self._undo.clear()
+            self._ruler_points = None
+            self._ruler_dragging = False
         self._image = image
-        # * QImage wraps the numpy buffers without copying; the LoadedImage held above keeps them alive.
         width, height = image.size
-        if image.color_display is not None:
-            self._color_qimage = QImage(
-                image.color_display.data, width, height, image.color_display.strides[0], QImage.Format.Format_BGR888
-            )
-        else:
-            self._color_qimage = None
-        self._gray_qimage = QImage(
-            image.gray_display.data, width, height, image.gray_display.strides[0], QImage.Format.Format_BGR888
-        )
+        self._rebuild_display()
 
         if keep_view and had_image:
             self._clamp_center()
@@ -204,7 +284,24 @@ class PixelCanvas(QWidget):
         self._hover = self.pixel_at(self.mapFromGlobal(QCursor.pos()).toPointF()) if self.underMouse() else None
         self.update()
         self.view_changed.emit()
+        self.crops_changed.emit()
+        self.ruler_changed.emit(self._ruler_points)
         self.cursor_moved.emit(self._hover)
+
+    def center_on(self, x: int, y: int, *, min_zoom: int | None = None) -> None:
+        """Centers the canvas on pixel ``(x, y)``, optionally zooming in to at least ``min_zoom``."""
+        if self._image is None:
+            return
+        width, height = self._image.size
+        clamped_x = min(max(int(x), 0), width - 1)
+        clamped_y = min(max(int(y), 0), height - 1)
+        if min_zoom is not None and self.zoom < min_zoom:
+            fit_zoom = self._fit_zoom()
+            target = next((step for step in ZOOM_STEPS if step >= min_zoom and step > fit_zoom), ZOOM_STEPS[-1])
+            self._is_fit = False
+            self._step_zoom = float(target)
+        self._center = QPointF(clamped_x + 0.5, clamped_y + 0.5)
+        self._after_view_change()
 
     def reset_view(self) -> None:
         """Fits the whole image to the widget."""
@@ -350,10 +447,45 @@ class PixelCanvas(QWidget):
     def set_crop_mode(self, enabled: bool) -> None:
         """Switches between editing crop boxes and panning, retaining committed boxes."""
         self.cancel_crop_drag()
+        if enabled:
+            self._ruler_mode = False
+            self._ruler_dragging = False
         self._crop_mode = enabled
         self._drag_last = None
         self.setCursor(Qt.CursorShape.CrossCursor if enabled else Qt.CursorShape.ArrowCursor)
         self.update()
+
+    def set_ruler_mode(self, enabled: bool) -> None:
+        """Switches pixel measurement mode on or off."""
+        self._ruler_dragging = False
+        if enabled:
+            self.cancel_crop_drag()
+            self._crop_mode = False
+        else:
+            self._ruler_points = None
+            self.ruler_changed.emit(None)
+        self._ruler_mode = enabled
+        self._drag_last = None
+        self.setCursor(Qt.CursorShape.CrossCursor if enabled else Qt.CursorShape.ArrowCursor)
+        self.update()
+
+    def clear_ruler(self) -> None:
+        """Removes the active measurement line without leaving ruler mode."""
+        self._ruler_dragging = False
+        if self._ruler_points is not None:
+            self._ruler_points = None
+            self.ruler_changed.emit(None)
+            self.update()
+
+    def _clamped_pixel(self, point: QPointF) -> tuple[int, int]:
+        """Returns the image pixel nearest to ``point``, clamped inside the image."""
+        assert self._image is not None
+        image_point = self.screen_to_image(point)
+        width, height = self._image.size
+        return (
+            min(max(math.floor(image_point.x()), 0), width - 1),
+            min(max(math.floor(image_point.y()), 0), height - 1),
+        )
 
     def cancel_crop_drag(self) -> None:
         """Discards a provisional gesture without consuming an undo step."""
@@ -461,7 +593,7 @@ class PixelCanvas(QWidget):
         if x0 >= x1 or y0 >= y1:
             return
 
-        qimage = self._gray_qimage if self.is_gray or self._color_qimage is None else self._color_qimage
+        qimage = self._display_qimage
         assert qimage is not None
         target = QRectF(origin.x() + x0 * zoom, origin.y() + y0 * zoom, (x1 - x0) * zoom, (y1 - y0) * zoom)
         # * Nearest-neighbour when magnifying so each pixel is a flat square; smooth only when shrinking.
@@ -494,6 +626,38 @@ class PixelCanvas(QWidget):
 
         if self._crop_mode and self.crop_boxes:
             self._draw_crops(painter)
+        if self._ruler_points is not None:
+            self._draw_ruler(painter)
+
+    def _draw_ruler(self, painter: QPainter) -> None:
+        """Draws the pixel ruler line, endpoint ticks, and distance/angle readout."""
+        assert self._ruler_points is not None
+        (x0, y0), (x1, y1) = self._ruler_points
+        start = self.image_to_screen(QPointF(x0 + 0.5, y0 + 0.5))
+        end = self.image_to_screen(QPointF(x1 + 0.5, y1 + 0.5))
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        painter.setPen(QPen(OUTLINE_COLOR, 4))
+        painter.drawLine(start, end)
+        painter.setPen(QPen(RULER_COLOR, 2))
+        painter.drawLine(start, end)
+        for pt in (start, end):
+            painter.fillRect(QRectF(pt.x() - 4, pt.y() - 4, 8, 8), OUTLINE_COLOR)
+            painter.fillRect(QRectF(pt.x() - 3, pt.y() - 3, 6, 6), RULER_COLOR)
+
+        dx, dy = x1 - x0, y1 - y0
+        distance = math.hypot(dx, dy)
+        angle = math.degrees(math.atan2(dy, dx))
+        label = f"d {distance:.1f} px  ·  Δx {dx:+d}  Δy {dy:+d}  ·  {angle:.1f}°"
+        painter.setFont(self._value_font)
+        metrics = painter.fontMetrics()
+        width, height = metrics.horizontalAdvance(label) + 16, metrics.height() + 8
+        mid = (start + end) * 0.5
+        left = max(4.0, min(mid.x() - width / 2, self.width() - width - 4.0))
+        top = max(4.0, min(mid.y() - height - 10.0, self.height() - height - 4.0))
+        badge = QRectF(left, top, width, height)
+        painter.fillRect(badge, RULER_COLOR)
+        painter.setPen(BACKGROUND_COLOR)
+        painter.drawText(badge, Qt.AlignmentFlag.AlignCenter, label)
 
     def _draw_crops(self, painter: QPainter) -> None:
         """Draws numbered pixel dimensions and fixed-size handles above the grid."""
@@ -572,8 +736,15 @@ class PixelCanvas(QWidget):
         x0, y0, x1, y1 = bounds
         dpr = self.devicePixelRatioF()
         if self.is_gray:
-            values = self._image.gray_values[y0:y1, x0:x1]
-            display = self._image.gray_display[y0:y1, x0:x1].astype(np.float32)
+            if self._channel == "a" and self._image.alpha is not None:
+                source_values = self._image.alpha
+            elif self._channel in ("r", "g", "b") and not self._image.is_single_channel:
+                source_values = self._image.values[:, :, {"b": 0, "g": 1, "r": 2}[self._channel]]
+            else:
+                source_values = self._image.gray_values
+            values = source_values[y0:y1, x0:x1]
+            assert self._display_buffer is not None
+            display = self._display_buffer[y0:y1, x0:x1].astype(np.float32)
             # Rec. 601 luma of the painted color (BGR order) picks black text on light cells, white on dark.
             is_light = display @ np.array([0.114, 0.587, 0.299], dtype=np.float32) > 127
             font_pixels = self._font_pixels(zoom, self._max_digits(), line_count=1)
@@ -694,8 +865,16 @@ class PixelCanvas(QWidget):
         self.zoom_by_steps(direction, event.position())
 
     def mousePressEvent(self, event: QMouseEvent) -> None:
-        """Starts a crop gesture or drag-to-pan with the left button."""
+        """Starts a ruler measurement, crop gesture, or drag-to-pan with the left button."""
         if event.button() == Qt.MouseButton.LeftButton and self._image is not None:
+            if self._ruler_mode:
+                pixel = self._clamped_pixel(event.position())
+                self._ruler_dragging = True
+                self._ruler_points = (pixel, pixel)
+                self.ruler_changed.emit(self._ruler_points)
+                self.update()
+                event.accept()
+                return
             if self._crop_mode:
                 self._begin_crop(event)
                 self.crops_changed.emit()
@@ -709,8 +888,13 @@ class PixelCanvas(QWidget):
         super().mousePressEvent(event)
 
     def mouseMoveEvent(self, event: QMouseEvent) -> None:
-        """Pans while dragging and tracks the pixel under the pointer."""
-        if self.dragging_crop:
+        """Updates ruler or crop preview, pans while dragging, and tracks the pixel under the pointer."""
+        if self._ruler_dragging and self._ruler_points is not None:
+            end = self._clamped_pixel(event.position())
+            self._ruler_points = (self._ruler_points[0], end)
+            self.ruler_changed.emit(self._ruler_points)
+            self.update()
+        elif self.dragging_crop:
             self._preview_crop(event.position())
             self.update()
         elif self._drag_last is not None:
@@ -721,7 +905,16 @@ class PixelCanvas(QWidget):
         self._set_hover(self.pixel_at(event.position()))
 
     def mouseReleaseEvent(self, event: QMouseEvent) -> None:
-        """Commits a whole drag as one undo step or ends a pan."""
+        """Finishes a ruler drag, commits a crop drag, or ends a pan."""
+        if event.button() == Qt.MouseButton.LeftButton and self._ruler_dragging:
+            self._ruler_dragging = False
+            if self._ruler_points is not None:
+                end = self._clamped_pixel(event.position())
+                self._ruler_points = (self._ruler_points[0], end)
+                self.ruler_changed.emit(self._ruler_points)
+            self.update()
+            event.accept()
+            return
         if event.button() == Qt.MouseButton.LeftButton and self._crop_drag is not None:
             self._preview_crop(event.position())
             if self.crop_boxes != self._crop_drag.boxes:

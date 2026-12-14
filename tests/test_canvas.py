@@ -299,3 +299,50 @@ def test_paints_values_when_zoomed(canvas: PixelCanvas, make_image, gray: bool) 
 
 def test_paints_placeholder_without_image(canvas: PixelCanvas) -> None:
     assert not canvas.grab().isNull()
+
+
+# ============================= Inspection & Ruler ============================ #
+def test_channel_isolation_and_display_range_update_rendered_pixels(canvas: PixelCanvas, make_image) -> None:
+    """Switching to Red or manual range changes the rendered canvas without mutating source values."""
+    pixels = np.zeros((100, 100, 3), dtype=np.uint8)
+    pixels[:, :] = (10, 40, 200)  # BGR
+    canvas.set_image(make_image(pixels))
+
+    rgb_frame = canvas.grab().toImage()
+    center = QPoint(400, 300)
+    rgb_pixel = rgb_frame.pixelColor(center)
+    assert (rgb_pixel.red(), rgb_pixel.green(), rgb_pixel.blue()) == (200, 40, 10)
+
+    canvas.set_display_options(channel="r")
+    red_frame = canvas.grab().toImage()
+    red_pixel = red_frame.pixelColor(center)
+    assert (red_pixel.red(), red_pixel.green(), red_pixel.blue()) == (200, 200, 200)
+
+    canvas.set_display_options(channel="r", range_mode="manual", vmin=100.0, vmax=200.0)
+    stretched = canvas.grab().toImage().pixelColor(center)
+    assert stretched.red() == 255
+    assert canvas.image is not None
+    assert tuple(int(c) for c in canvas.image.values[50, 50]) == (10, 40, 200)
+
+
+def test_center_on_moves_view_to_pixel_and_respects_min_zoom(canvas: PixelCanvas, make_image) -> None:
+    canvas.set_image(make_image(color_image(800, 600)))
+
+    canvas.center_on(120, 80, min_zoom=8)
+
+    assert canvas.zoom >= 8
+    assert canvas.pixel_at(QPointF(400, 300)) == (120, 80)
+
+
+def test_pixel_ruler_measures_and_paints(canvas: PixelCanvas, make_image) -> None:
+    canvas.set_image(make_image(color_image(800, 600)))
+    canvas.set_ruler_mode(True)
+
+    _drag(canvas, QPoint(100, 100), QPoint(130, 140))
+
+    assert canvas.ruler_points == ((100, 100), (130, 140))
+    with_ruler = canvas.grab().toImage()
+    canvas.clear_ruler()
+    assert canvas.ruler_points is None
+    without_ruler = canvas.grab().toImage()
+    assert with_ruler != without_ruler
