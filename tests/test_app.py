@@ -10,6 +10,7 @@ import pytest
 from PIL import Image
 from PySide6.QtCore import QPoint, QPointF, Qt
 from PySide6.QtGui import QWheelEvent
+from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QDialog, QFileDialog, QLabel, QMessageBox, QPushButton, QToolBar
 
 # Local
@@ -341,6 +342,101 @@ def test_export_animation_writes_the_chosen_frames(window: MainWindow, frames: P
     capture.release()
 
 
+def _draw_box(window: MainWindow, x: int) -> None:
+    """Draws a small box at a known horizontal position on the image."""
+    start = window.canvas.image_to_screen(QPointF(x, 40)).toPoint()
+    end = window.canvas.image_to_screen(QPointF(x + 60, 130)).toPoint()
+    QTest.mousePress(window.canvas, Qt.MouseButton.LeftButton, pos=start)
+    QTest.mouseRelease(window.canvas, Qt.MouseButton.LeftButton, pos=end)
+
+
+def test_crop_shortcuts_and_playback(window: MainWindow, frames: Path, qtbot) -> None:
+    """Crop and playback are mutually exclusive; editing shortcuts affect only the selection."""
+    assert not window.crop_action.isEnabled()
+    window.open_path(frames)
+    window.play_action.trigger()
+    qtbot.waitUntil(window.isActiveWindow)
+    qtbot.keyClick(window.canvas, Qt.Key.Key_B)
+    assert window.crop_action.isChecked()
+    assert not window.play_timer.isActive()
+    assert not window.save_crops_action.isEnabled()
+    _draw_box(window, 20)
+    assert window.save_crops_action.isEnabled()
+    qtbot.keyClick(window.canvas, Qt.Key.Key_Backspace)
+    assert not window.canvas.crop_boxes
+    qtbot.keyClick(window.canvas, Qt.Key.Key_Z, Qt.KeyboardModifier.ControlModifier)
+    assert len(window.canvas.crop_boxes) == 1
+    qtbot.keyClick(window.canvas, Qt.Key.Key_Escape)
+    assert not window.crop_action.isChecked()
+    window.crop_action.trigger()
+    window.play_action.trigger()
+    assert not window.crop_action.isChecked()
+    assert window.play_timer.isActive()
+
+
+def test_crop_save_uses_current_still_and_original_channels(window: MainWindow, frames: Path) -> None:
+    """Save both boxes through the nonblocking picker after switching away and back."""
+    window.open_path(frames)
+    window.crop_action.trigger()
+    _draw_box(window, 20)
+    _draw_box(window, 200)
+    boxes = window.canvas.crop_boxes
+    assert len(boxes) == 2
+    window.next_action.trigger()
+    assert not window.canvas.crop_boxes
+    assert not window.save_crops_action.isEnabled()
+    window.previous_action.trigger()
+    assert window.canvas.crop_boxes == boxes
+    window.gray_action.trigger()
+    window.save_crops_action.trigger()
+    dialog = window.findChild(QFileDialog)
+    assert dialog is not None and dialog.isVisible()
+    output = frames / "crops"
+    output.mkdir()
+    dialog.fileSelected.emit(str(output))
+    assert "Saved 2" in window.statusBar().currentMessage()
+    for index, (x0, y0, x1, y1) in enumerate(boxes, 1):
+        raw = cv2.imread(str(output / f"frame_1_crop_{index:03d}.png"), cv2.IMREAD_UNCHANGED)
+        assert raw is not None and raw.shape == (y1 - y0, x1 - x0, 3)
+        assert tuple(raw[0, 0]) == (0, 1, 0)
+
+
+def test_crop_error_keeps_boxes_for_retry(window: MainWindow, frames: Path, qtbot) -> None:
+    """The save shortcut opens a picker and a missing source does not destroy the selection."""
+    window.open_path(frames)
+    window.crop_action.trigger()
+    _draw_box(window, 25)
+    (frames / "frame_1.png").unlink()
+    qtbot.waitUntil(window.isActiveWindow)
+    qtbot.keyClick(window.canvas, Qt.Key.Key_S, Qt.KeyboardModifier.ControlModifier)
+    dialog = window.findChild(QFileDialog)
+    assert dialog is not None
+    dialog.fileSelected.emit(str(frames))
+    warning = window.findChild(QMessageBox)
+    assert warning is not None and "Could not decode" in warning.text()
+    assert window.canvas.crop_boxes and not list(frames.glob("*_crop_*"))
+
+
+def test_cancel_crop_save_and_failed_navigation(window: MainWindow, frames: Path) -> None:
+    """Do not write on cancel or allow stale crops to be saved under a different path."""
+    (frames / "frame_3.png").write_bytes(b"broken")
+    window.open_path(frames / "frame_2.png")
+    window.crop_action.trigger()
+    _draw_box(window, 50)
+    window.save_crops_action.trigger()
+    dialog = window.findChild(QFileDialog)
+    assert dialog is not None
+    dialog.reject()
+    assert window.canvas.crop_boxes and not list(frames.glob("*_crop_*"))
+    window.next_action.trigger()
+    assert not window.crop_action.isEnabled()
+    assert not window.save_crops_action.isEnabled()
+    _write_gif(frames / "clip.gif")
+    window.open_path(frames / "clip.gif")
+    assert not window.crop_action.isEnabled()
+    assert not window.canvas.crop_boxes
+
+
 def test_shortcuts_include_export(window: MainWindow, mocker) -> None:
     captured: dict[str, str] = {}
 
@@ -353,6 +449,7 @@ def test_shortcuts_include_export(window: MainWindow, mocker) -> None:
     window.show_shortcuts()
 
     assert "Export a GIF or video" in captured["text"]
+    assert "Save crops" in captured["text"]
 
 
 def _write_gif(path: Path) -> None:
