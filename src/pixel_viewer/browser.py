@@ -192,7 +192,7 @@ class FolderBrowser(QWidget):
         self.tree.setColumnCount(2)
         self.tree.setRootIsDecorated(True)
         self.tree.setIndentation(14)
-        self.tree.setAnimated(True)
+        self.tree.setAnimated(False)
         self.tree.setFocusPolicy(Qt.FocusPolicy.ClickFocus)
         self.tree.header().setStretchLastSection(False)
         self.tree.header().setSectionResizeMode(0, self.tree.header().ResizeMode.Stretch)

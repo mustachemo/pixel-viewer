@@ -31,9 +31,10 @@ without losing your place.
   measuring Euclidean distance, `Δx`, `Δy`, and angle.
 - **[Multi-box cropping](#crop-multiple-regions).** Draw several boxes on a still image, adjust them at any
   zoom level, and save each region as a separate, lossless PNG. The original stays untouched.
-- **Folder browsing.** **←** / **→** step through every file in the folder in natural order (`img_2` before
-  `img_10`), stills, GIFs and videos together. Zoom and position stay put, so you can compare the same spot
-  across frames. Nearby stills are decoded in the background, so switching is instant.
+- **Folder & dataset browsing.** **←** / **→** step through every file in the folder in natural order (`img_2` before
+  `img_10`), stills, GIFs and videos together. Opening a dataset with subfolders opens a filterable **Folders**
+  tree on the left (**F**) with file-count badges, parent (`↑`) navigation, and instant refresh (`↻`). Zoom and
+  position stay put across frames, and nearby stills decode in the background.
 - **Made for masks.** Images whose channels are identical collapse to one value per pixel. Label masks get a
   collision-free, fixed color per ID (`0..255`) that stays consistent across frames, with an override in
   **View → Mask Display**.
@@ -49,6 +50,22 @@ without losing your place.
 - **GIFs and video.** A GIF or video in the folder is one item, beside the still images. It plays when you land on
   it. The first frame of a GIF is shown immediately while the rest decode in the background. Pause it to zoom in
   and read pixel values on that frame. A timeline under the image shows the length, the current time and the frame.
+
+## Dataset folder browser & precision wheel
+
+Open any multi-folder dataset (or press **F** / click **Folders**) to browse subfolders on the left while
+scrubbing frames on the slim rotary wheel on the right.
+
+<img src="assets/browser-dial-demo.gif" alt="Browsing dataset subfolders on the left, filtering folders, and scrubbing frames with the redesigned rotary wheel" width="800">
+
+- **Live folder filter & navigation.** Filter deeply nested datasets by name, jump up to the parent directory
+  (**↑**), or refresh (**↻**) after generating new outputs. Selecting a folder immediately returns keyboard
+  focus to the canvas so navigation and inspection shortcuts never stall.
+- **Precision scroll wheel.** Scroll or drag the slim vertical wheel on the right to step through short folders
+  frame-by-frame or sweep across hundreds of frames in one drag, with a vertical progress rail showing your
+  position in the folder.
+
+<img src="assets/folder-browser-and-dial.png" alt="Dataset folder browser on the left and redesigned precision rotary wheel on the right" width="800">
 
 ## Precision inspection
 
@@ -125,13 +142,13 @@ projects. If your shell cannot find the command afterwards, run `uv tool update-
 **A specific version** (any [release tag](https://github.com/mustachemo/pixel-viewer/releases)):
 
 ```bash
-uv tool install git+https://github.com/mustachemo/pixel-viewer@v0.3.0
+uv tool install git+https://github.com/mustachemo/pixel-viewer@v0.4.0
 ```
 
 **From a release wheel** (no git needed):
 
 ```bash
-uv tool install https://github.com/mustachemo/pixel-viewer/releases/download/v0.3.0/pixel_viewer-0.3.0-py3-none-any.whl
+uv tool install https://github.com/mustachemo/pixel-viewer/releases/download/v0.4.0/pixel_viewer-0.4.0-py3-none-any.whl
 ```
 
 **Try it once without installing:**
@@ -205,6 +222,7 @@ You can also drag an image or folder onto the window.
 | Drag outside crop mode, **W A S D** in either mode | Pan |
 | **B** | Toggle crop mode on a still image |
 | **M** | Toggle pixel ruler (Euclidean distance, Δx, Δy, angle) |
+| **F** | Toggle dataset folder browser on the left |
 | **I** | Toggle Precision Inspector panel |
 | **P** | Pin hovered pixel to the Inspector comparison list |
 | Drag in crop mode, **Shift** + drag | Draw, move or resize a box; hold Shift to draw inside a box |
@@ -256,7 +274,8 @@ color, so part 7 is the same color in every frame, and each cell shows the raw I
 - **`inspector.py`** computes pixel color-space conversions (HSV, LAB, HEX), ROI statistics and histograms,
   and renders the collapsible Precision Inspector panel.
 - **`export.py`** writes crops from the original pixels or exports a folder of frames to a looping GIF or MP4.
-- **`dial.py`** is the scroll wheel that rolls through every file in the open folder.
+- **`browser.py`** renders the cached, filterable left-hand dataset folder tree with parent navigation.
+- **`dial.py`** is the precision rotary scroll wheel that rolls through every file in the open folder.
 - **`media.py`** plays one GIF or video, one frame at a time, as a normal image.
 - **`app.py`** holds the window, native menus with shortcuts, dialogs and the command-line entry point.
 - **`install_desktop.py`** writes the macOS `.app` and the Linux `.desktop` entry for `pixel-viewer --install`.
@@ -279,8 +298,8 @@ uvx ruff check src tests && uvx ruff format src tests
 2. Commit, then tag and push:
 
    ```bash
-   git tag v0.3.0
-   git push origin main v0.3.0
+   git tag v0.4.0
+   git push origin main v0.4.0
    ```
 
 3. The [release workflow](.github/workflows/release.yml) runs the tests, builds the wheel and source archive, and

@@ -6,6 +6,32 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-14
+
+![Dataset folder browser and redesigned precision scroll wheel demo](https://raw.githubusercontent.com/mustachemo/pixel-viewer/v0.4.0/assets/browser-dial-demo.gif)
+
+### Added
+
+- **Dataset folder browser (`F` or View → Folders).** Opening a dataset folder with subfolders automatically
+  lists every branch containing viewable images, GIFs, or videos on the left, complete with muted file-count
+  badges, live substring folder filtering (`Filter folders…`), **Up (`↑`)** parent navigation, and
+  **Refresh (`↻`)** controls.
+- **Redesigned precision scroll wheel.** Replaced the wide corrugated wheel with a slim (`56px`), recessed
+  anodized rotary dial featuring 3D cylindrical perspective tick projection, hover/active bezel feedback, an
+  amber center reticle, and a vertical progress rail.
+
+![Dataset folder browser on the left and redesigned precision rotary wheel on the right](https://raw.githubusercontent.com/mustachemo/pixel-viewer/v0.4.0/assets/folder-browser-and-dial.png)
+
+### Fixed
+
+- Fixed double folder-selection signal emission when clicking items in the left folder tree.
+- Fixed keyboard focus stealing after clicking a folder in the tree so canvas shortcuts (`←`/`→`, `W A S D`,
+  `Space`, `B`, `M`, `I`, `P`) keep working immediately.
+- Fixed stale canvas, dial, and clip state remaining on screen when opening a parent dataset folder that has
+  only subfolders.
+- Cached per-folder viewable counts and short-circuited subtree scans using `os.scandir` to keep large dataset
+  trees responsive.
+
 ## [0.3.0] - 2026-12-14
 
 ![Precision Inspector, channel isolation, ROI histogram, and Pixel Ruler demo](https://raw.githubusercontent.com/mustachemo/pixel-viewer/v0.3.0/assets/precision-demo.gif)
@@ -91,7 +117,8 @@ All notable changes to this project are documented here. The format follows
   shortcuts dialog, open dialogs and drag-and-drop.
 - `pixel-viewer` command with `--gray` and `--version`.
 
-[Unreleased]: https://github.com/mustachemo/pixel-viewer/compare/v0.3.0...HEAD
+[Unreleased]: https://github.com/mustachemo/pixel-viewer/compare/v0.4.0...HEAD
+[0.4.0]: https://github.com/mustachemo/pixel-viewer/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/mustachemo/pixel-viewer/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/mustachemo/pixel-viewer/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/mustachemo/pixel-viewer/releases/tag/v0.1.0
