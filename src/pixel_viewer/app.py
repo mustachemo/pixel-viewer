@@ -535,7 +535,8 @@ class MainWindow(QMainWindow):
         self.previous_action.setIcon(style.standardIcon(QStyle.StandardPixmap.SP_ArrowBack))
         self.next_action = self._action("&Next Image", ["Right"], lambda: self._go_by(1))
         self.next_action.setIcon(style.standardIcon(QStyle.StandardPixmap.SP_ArrowForward))
-        self.play_action = self._action("&Play", [], self._toggle_play, checkable=True)
+        self.play_action = self._action("&Play", [], checkable=True)
+        self.play_action.toggled.connect(self._toggle_play)
         self.play_action.setEnabled(False)
         self.play_timer = QTimer(self)
         self.play_timer.timeout.connect(self._play_next)
@@ -622,14 +623,15 @@ class MainWindow(QMainWindow):
         self,
         text: str,
         shortcuts: Sequence[str | QKeySequence.StandardKey],
-        slot: Callable[[], object],
+        slot: Callable[[], object] | None = None,
         checkable: bool = False,
     ) -> QAction:
         """Creates a window-wide action with one or more shortcuts."""
         action = QAction(text, self)
         action.setShortcuts([QKeySequence(shortcut) for shortcut in shortcuts])
         action.setCheckable(checkable)
-        action.triggered.connect(slot)
+        if slot is not None:
+            action.triggered.connect(slot)
         self.addAction(action)
         return action
 

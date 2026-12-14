@@ -204,6 +204,26 @@ def test_playback_advances_and_loops(window: MainWindow, frames: Path, qtbot) ->
     assert window.play_action.iconText() == "Play"
 
 
+@pytest.mark.parametrize("stop", ["dial", "single"])
+def test_navigation_stops_the_slideshow(window: MainWindow, frames: Path, stop: str) -> None:
+    """Programmatic stops must halt the timer as well as uncheck Play."""
+    window.open_path(frames)
+    window.play_action.trigger()
+    assert window.play_timer.isActive()
+
+    if stop == "dial":
+        window.dial.index_selected.emit(1)
+    else:
+        single = frames / "single"
+        single.mkdir()
+        cv2.imwrite(str(single / "only.png"), np.zeros((4, 4), dtype=np.uint8))
+        window.open_path(single)
+
+    assert not window.play_action.isChecked()
+    assert not window.play_timer.isActive()
+    assert window.play_action.iconText() == "Play"
+
+
 def test_undecodable_frame_reports_in_status_bar(window: MainWindow, frames: Path) -> None:
     (frames / "frame_5.png").write_bytes(b"broken")
     window.open_path(frames / "frame_2.png")
