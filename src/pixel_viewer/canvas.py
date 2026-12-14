@@ -256,14 +256,34 @@ class PixelCanvas(QWidget):
         self._display_buffer = buffer
         self._display_qimage = QImage(buffer.data, width, height, buffer.strides[0], QImage.Format.Format_BGR888)
 
-    def set_image(self, image: LoadedImage, keep_view: bool = False) -> None:
-        """Shows a new image.
+    def set_image(self, image: LoadedImage | None, keep_view: bool = False) -> None:
+        """Shows a new image, or clears the canvas when ``image`` is None.
 
         Args:
-            image: The image to show.
+            image: The image to show, or None to clear.
             keep_view: Keep the current zoom and centre (used when stepping through a folder of same-size frames);
                 otherwise fit the new image to the widget.
         """
+        if image is None:
+            self.cancel_crop_drag()
+            self._image = None
+            self._display_buffer = None
+            self._display_qimage = None
+            self.crop_boxes = ()
+            self._folder_boxes.clear()
+            self._selected = None
+            self._undo.clear()
+            self._ruler_points = None
+            self._ruler_dragging = False
+            self._hover = None
+            self._is_fit = True
+            self.update()
+            self.view_changed.emit()
+            self.crops_changed.emit()
+            self.ruler_changed.emit(None)
+            self.cursor_moved.emit(None)
+            return
+
         had_image = self._image is not None
         if self._image is not None and (self._image.path != image.path or self._image.version != image.version):
             self.cancel_crop_drag()

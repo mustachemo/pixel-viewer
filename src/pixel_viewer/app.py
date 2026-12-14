@@ -42,12 +42,14 @@ from PySide6.QtWidgets import (
     QPushButton,
     QSlider,
     QSpinBox,
+    QSplitter,
     QStyle,
     QVBoxLayout,
     QWidget,
 )
 
 # Local
+from pixel_viewer.browser import FolderBrowser, first_viewable_folder, viewable_count
 from pixel_viewer.canvas import PixelCanvas
 from pixel_viewer.clip_bar import ClipBar
 from pixel_viewer.dial import FrameDial
@@ -508,7 +510,19 @@ class MainWindow(QMainWindow):
         row.addWidget(self.inspector)
         stage_layout.addLayout(row, 1)
         stage_layout.addWidget(self.clip_bar)
-        self.setCentralWidget(stage)
+        self.browser = FolderBrowser()
+        self.browser.folder_selected.connect(self._open_library_folder)
+        self.browser.parent_requested.connect(self._open_parent_folder)
+        self.browser.escape_requested.connect(self.canvas.setFocus)
+        splitter = QSplitter(Qt.Orientation.Horizontal)
+        splitter.setObjectName("folder_splitter")
+        splitter.setChildrenCollapsible(False)
+        splitter.addWidget(self.browser)
+        splitter.addWidget(stage)
+        splitter.setStretchFactor(0, 0)
+        splitter.setStretchFactor(1, 1)
+        splitter.setSizes([230, 1000])
+        self.setCentralWidget(splitter)
         self.setAcceptDrops(True)
         self.setUnifiedTitleAndToolBarOnMac(True)
         self.setWindowTitle(APP_NAME)
@@ -574,6 +588,9 @@ class MainWindow(QMainWindow):
             mask_group.addAction(action)
         self.mask_auto_action.setChecked(True)
 
+        self.folders_action = self._action("&Folders", ["F"], checkable=True)
+        self.folders_action.setToolTip("Toggle dataset folder browser (F)")
+        self.folders_action.toggled.connect(self._toggle_folders)
         self.inspector_action = self._action("&Inspector", ["I"], checkable=True)
         self.inspector_action.setToolTip("Toggle Precision Inspector panel (I)")
         self.inspector_action.toggled.connect(self._toggle_inspector)
@@ -635,7 +652,7 @@ class MainWindow(QMainWindow):
         mask_menu = view_menu.addMenu("&Mask Display")
         mask_menu.addActions(list(self._mask_actions.values()))
         view_menu.addSeparator()
-        view_menu.addActions([self.inspector_action])
+        view_menu.addActions([self.folders_action, self.inspector_action])
         view_menu.addSeparator()
         view_menu.addActions([self.zoom_in_action, self.zoom_out_action, self.fit_action, self.find_action])
         go_menu = menu_bar.addMenu("&Go")
@@ -650,6 +667,7 @@ class MainWindow(QMainWindow):
         self.play_action.setIconText("Play")
         self.gray_action.setIconText("Gray")
         self.ruler_action.setIconText("Ruler")
+        self.folders_action.setIconText("Folders")
         self.inspector_action.setIconText("Inspector")
         self.zoom_in_action.setIconText("+")
         self.zoom_out_action.setIconText("−")
@@ -661,7 +679,7 @@ class MainWindow(QMainWindow):
         toolbar.setObjectName("main_toolbar")
         toolbar.setMovable(False)
         toolbar.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
-        toolbar.addAction(self.open_action)
+        toolbar.addActions([self.open_action, self.folders_action])
         toolbar.addSeparator()
         toolbar.addActions([self.crop_action, self.save_crops_action, self.ruler_action])
         toolbar.addSeparator()
@@ -715,7 +733,10 @@ class MainWindow(QMainWindow):
 
     # -------------------------------- Opening -------------------------------- #
     def open_path(self, path: Path) -> bool:
-        """Opens an image, or the first image of a folder, and makes its folder browsable.
+        """Opens an image, a folder of images, or a dataset folder whose subfolders live on the left.
+
+        A folder that holds only subfolders lists them on the left and clears any stale image from the canvas
+        so the user can pick the subfolder they want.
 
         Args:
             path: Image file or folder.
@@ -723,6 +744,78 @@ class MainWindow(QMainWindow):
         Returns:
             True if the path was opened; False after explaining the error on the window.
         """
+        path = path.expanduser()
+        if not path.exists():
+            self._report_open_error(f"No such file or folder: {path}")
+            return False
+        if path.is_file() and path.suffix.lower() not in VIEWABLE_SUFFIXES:
+            supported = ", ".join(sorted(VIEWABLE_SUFFIXES))
+            self._report_open_error(f"Unsupported file type '{path.suffix}'. Supported: {supported}")
+            return False
+        if path.is_dir() and viewable_count(path) == 0:
+            if first_viewable_folder(path) is None:
+                self._report_open_error(f"No supported images or videos in {path}")
+                return False
+            self._clear_open_folder()
+            self._adopt_browser_root(path, force_show=True)
+            self.empty_state.show_message(None)
+            self.setWindowFilePath(str(path))
+            self.setWindowTitle(path.name)
+            self.statusBar().showMessage(
+                f"Opened dataset {path.name} · choose a subfolder on the left",
+                STATUS_MESSAGE_MS,
+            )
+            return True
+        self._adopt_browser_root(path)
+        return self._show_folder_path(path)
+
+    def _adopt_browser_root(self, path: Path, *, force_show: bool = False) -> None:
+        """Points the left panel at a newly opened dataset, preserving it when ``path`` is already inside it."""
+        folder = (path if path.is_dir() else path.parent).resolve()
+        current = self.browser.root
+        if current is not None and self.browser.isVisible():
+            try:
+                folder.relative_to(current.resolve())
+                if folder != current.resolve():
+                    return
+            except (OSError, ValueError):
+                pass
+        has_subfolders = self.browser.set_root(folder)
+        show = force_show or has_subfolders or self.folders_action.isChecked()
+        self.folders_action.setChecked(show)
+
+    def _clear_open_folder(self) -> None:
+        """Clears the active folder, canvas image, dial, and tools when switching to a subfolder-only dataset."""
+        if self.play_action.isChecked():
+            self.play_action.setChecked(False)
+        self._close_clip()
+        self.canvas.cancel_crop_drag()
+        self.crop_action.setChecked(False)
+        self.crop_action.setEnabled(False)
+        self.ruler_action.setChecked(False)
+        self.ruler_action.setEnabled(False)
+        if self._folder is not None:
+            self._folder.close()
+            self._folder = None
+        self.canvas.set_image(None, keep_view=False)
+        self.dial.set_position(0, 0, "")
+        self.dial.hide()
+        self.empty_state.show()
+        for action in (
+            self.previous_action,
+            self.first_action,
+            self.next_action,
+            self.last_action,
+            self.export_action,
+            self.play_action,
+        ):
+            action.setEnabled(False)
+        self._update_crop_actions()
+        self._sync_inspector()
+        self._update_status()
+
+    def _show_folder_path(self, path: Path) -> bool:
+        """Loads ``path`` into the canvas and highlights its folder in the left browser."""
         try:
             folder = ImageFolder(path)
         except (FileNotFoundError, ValueError, PermissionError) as error:
@@ -734,7 +827,38 @@ class MainWindow(QMainWindow):
             self._folder.close()
         self._folder = folder
         self._show_current(keep_view=False)
+        self.browser.select(folder.folder)
+        self.canvas.setFocus()
         return True
+
+    def _open_library_folder(self, folder: Path) -> None:
+        """Plays the images sitting directly in a folder chosen from the left panel."""
+        resolved = folder.resolve()
+        if self._folder is not None and self._folder.folder == resolved:
+            self.canvas.setFocus()
+            return
+        if viewable_count(resolved) == 0:
+            self.statusBar().showMessage(f"No supported images or videos in {resolved.name}", STATUS_MESSAGE_MS)
+            return
+        if self.play_timer.isActive():
+            self.play_action.setChecked(False)
+        self._show_folder_path(resolved)
+
+    def _open_parent_folder(self, parent: Path) -> None:
+        """Moves the left browser root up one directory without disturbing the active image."""
+        self.browser.set_root(parent)
+        self.folders_action.setChecked(True)
+        if self._folder is not None:
+            self.browser.select(self._folder.folder)
+
+    def _toggle_folders(self, visible: bool) -> None:
+        """Shows or hides the left dataset folder browser."""
+        if visible and self.browser.root is None and self._folder is not None:
+            self.browser.set_root(self._folder.folder)
+            self.browser.select(self._folder.folder)
+        self.browser.setVisible(visible)
+        if not visible:
+            self.canvas.setFocus()
 
     def open_file_dialog(self) -> None:
         """Asks for an image file to open."""
@@ -758,7 +882,9 @@ class MainWindow(QMainWindow):
         dialog.open()
 
     def _dialog_folder(self) -> Path:
-        """Folder the open dialogs start in: the current image's folder, or the home folder."""
+        """Folder the open dialogs start in: the dataset root, the current folder, or the home folder."""
+        if self.browser.isVisible() and self.browser.root is not None:
+            return self.browser.root
         return self._folder.folder if self._folder is not None else Path.home()
 
     # ------------------------------- Browsing -------------------------------- #
@@ -1198,6 +1324,7 @@ class MainWindow(QMainWindow):
             ("Drag, W A S D", "Pan"),
             ("B", "Toggle crop mode on a still image"),
             ("M", "Toggle pixel ruler (distance, Δx, Δy, angle)"),
+            ("F", "Toggle dataset folder browser on the left"),
             ("I", "Toggle Precision Inspector panel"),
             ("P", "Pin hovered pixel to Inspector"),
             ("Drag in crop mode", "Draw, move a box, or resize a selected corner"),

@@ -21,6 +21,64 @@ QMainWindow, QDialog {
 QWidget#empty_state {
     background: #12141a;
 }
+QWidget#folder_panel {
+    background: #161922;
+    border-right: 1px solid #2a3142;
+}
+QLabel#folder_title {
+    color: #c8d0e0;
+    font-size: 12px;
+    padding-left: 2px;
+}
+QPushButton#folder_nav_button {
+    background: #1e2330;
+    color: #c8d0e0;
+    border: 1px solid #2e364a;
+    border-radius: 5px;
+    padding: 0px;
+    font-size: 12px;
+}
+QPushButton#folder_nav_button:hover:!disabled {
+    background: #2a3142;
+    color: #f7f8fb;
+}
+QPushButton#folder_nav_button:disabled {
+    color: #566076;
+    border-color: #232836;
+}
+QLineEdit#folder_filter {
+    background: #11131a;
+    color: #f2f4f8;
+    border: 1px solid #2a3142;
+    border-radius: 6px;
+    padding: 4px 8px;
+    font-size: 12px;
+}
+QLineEdit#folder_filter:focus {
+    border-color: #e6b325;
+}
+QTreeWidget#folder_browser {
+    background: transparent;
+    color: #e6eaf2;
+    border: none;
+    outline: none;
+    font-size: 12px;
+}
+QTreeWidget#folder_browser::item {
+    padding: 5px 4px;
+    border-radius: 5px;
+}
+QTreeWidget#folder_browser::item:selected {
+    background: #3a321c;
+    color: #f7f8fb;
+}
+QTreeWidget#folder_browser::item:hover:!selected {
+    background: #232938;
+}
+QSplitter#folder_splitter::handle {
+    background: #2a3142;
+    width: 1px;
+}
 QLabel {
     color: #f2f4f8;
     background: transparent;

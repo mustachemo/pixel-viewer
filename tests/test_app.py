@@ -637,3 +637,54 @@ def test_shortcuts_include_precision_inspection_tools(window: MainWindow, mocker
     assert "Toggle Precision Inspector panel" in captured["text"]
     assert "Toggle pixel ruler" in captured["text"]
     assert "Pin hovered pixel" in captured["text"]
+    assert "Toggle dataset folder browser" in captured["text"]
+
+
+# ============================= Dataset Browser =============================== #
+def test_dataset_browser_clears_stale_image_and_returns_focus_to_canvas(
+    window: MainWindow, frames: Path, tmp_path: Path
+) -> None:
+    """Opening a subfolder-only dataset clears stale state; picking a subfolder restores canvas focus."""
+    window.open_path(frames)
+    assert window.canvas.image is not None
+    assert window.dial.isVisible()
+
+    dataset = tmp_path / "dataset"
+    cam_a = dataset / "run_1" / "images"
+    cam_b = dataset / "run_1" / "masks"
+    cam_a.mkdir(parents=True)
+    cam_b.mkdir(parents=True)
+    cv2.imwrite(str(cam_a / "0001.png"), np.zeros((16, 16, 3), dtype=np.uint8))
+    cv2.imwrite(str(cam_b / "0001.png"), np.zeros((16, 16), dtype=np.uint8))
+
+    assert window.open_path(dataset)
+    assert window.browser.isVisible()
+    assert window.folders_action.isChecked()
+    assert window.canvas.image is None
+    assert not window.dial.isVisible()
+    assert window.empty_state.isVisible()
+
+    # Expand parent and click leaf folder
+    run_item = window.browser.tree.topLevelItem(0)
+    assert run_item is not None
+    window.browser.tree.itemClicked.emit(run_item, 0)
+    assert run_item.isExpanded()
+    leaf = run_item.child(0)
+    assert leaf is not None
+    window.browser.tree.itemClicked.emit(leaf, 0)
+
+    assert window.canvas.image is not None
+    assert window.canvas.image.path.parent == cam_a.resolve()
+    assert window.dial.isVisible()
+    assert window.canvas.hasFocus()
+
+    # Toggling F hides and shows the folder panel
+    window.folders_action.trigger()
+    assert not window.browser.isVisible()
+    window.folders_action.trigger()
+    assert window.browser.isVisible()
+
+    # Up button moves root up without dropping the current image
+    window.browser.up_button.click()
+    assert window.browser.root == dataset.resolve().parent
+    assert window.canvas.image is not None
