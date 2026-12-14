@@ -18,7 +18,8 @@ IMAGE_SUFFIXES = frozenset({".bmp", ".jpeg", ".jpg", ".png", ".tif", ".tiff"})
 MOTION_SUFFIXES = frozenset({".avi", ".gif", ".m4v", ".mkv", ".mov", ".mp4", ".webm"})
 VIEWABLE_SUFFIXES = IMAGE_SUFFIXES | MOTION_SUFFIXES
 MAX_LABEL_COUNT = 64
-LABEL_COLOR_STEP = 12
+# * Coprime with 256 so (id * LABEL_COLOR_STEP) % 256 visits all 256 palette slots without colliding.
+LABEL_COLOR_STEP = 47
 PREFETCH_RADIUS = 2
 CACHE_SIZE = 2 * PREFETCH_RADIUS + 3
 PREFETCH_WORKERS = 2
@@ -49,6 +50,7 @@ class LoadedImage:
         gray_display: Contiguous uint8 BGR buffer for the grayscale view; label masks use a fixed color palette.
         is_label_mask: True for single-channel images holding a handful of integer part IDs.
         version: File identity at decode time, or None for frames supplied from memory.
+        alpha: Contiguous H×W alpha channel when the source image has one, otherwise None.
     """
 
     path: Path
@@ -58,6 +60,7 @@ class LoadedImage:
     gray_display: np.ndarray
     is_label_mask: bool
     version: SourceVersion | None = None
+    alpha: np.ndarray | None = None
 
     @property
     def is_single_channel(self) -> bool:
@@ -71,11 +74,113 @@ class LoadedImage:
 
 
 # ================================== Loading ================================== #
+def dtype_range(dtype: np.dtype) -> tuple[float, float]:
+    """Returns the canonical display range ``(min, max)`` for ``dtype``."""
+    if dtype.kind in ("u", "i"):
+        info = np.iinfo(dtype)
+        return float(info.min), float(info.max)
+    return 0.0, 1.0
+
+
+def colorize_labels(values: np.ndarray) -> np.ndarray:
+    """Maps integer label IDs to a deterministic, collision-free 256-color BGR palette."""
+    indices = (values.astype(np.uint64) * LABEL_COLOR_STEP) % 256
+    return np.ascontiguousarray(_LABEL_PALETTE[indices])
+
+
+def scale_to_uint8(
+    array: np.ndarray,
+    *,
+    vmin: float | None = None,
+    vmax: float | None = None,
+    gamma: float = 1.0,
+) -> np.ndarray:
+    """Maps ``array`` to uint8 using a consistent dtype range or explicit ``(vmin, vmax)`` and ``gamma``."""
+    if array.dtype == np.uint8 and vmin is None and vmax is None and gamma == 1.0:
+        return np.ascontiguousarray(array)
+
+    default_min, default_max = dtype_range(array.dtype)
+    lo = default_min if vmin is None else float(vmin)
+    hi = default_max if vmax is None else float(vmax)
+    span = hi - lo
+    if span <= 0.0:
+        return np.zeros(array.shape, dtype=np.uint8)
+
+    scaled = (array.astype(np.float32) - lo) / span
+    np.nan_to_num(scaled, copy=False, nan=0.0, posinf=1.0, neginf=0.0)
+    np.clip(scaled, 0.0, 1.0, out=scaled)
+    if gamma != 1.0 and gamma > 0.0:
+        np.power(scaled, 1.0 / gamma, out=scaled)
+    return np.ascontiguousarray((scaled * 255.0 + 0.5).astype(np.uint8))
+
+
 def _to_uint8(array: np.ndarray) -> np.ndarray:
-    """Returns uint8 arrays unchanged and stretches any other dtype to 0-255 for display."""
-    if array.dtype == np.uint8:
-        return array
-    return cv2.normalize(array, None, 0, 255, cv2.NORM_MINMAX, cv2.CV_8U)
+    """Returns uint8 arrays unchanged and scales higher bit-depths consistently by their dtype range."""
+    return scale_to_uint8(array)
+
+
+def render_display(
+    image: LoadedImage,
+    *,
+    channel: str = "rgb",
+    mask_mode: str = "auto",
+    range_mode: str = "full",
+    vmin: float | None = None,
+    vmax: float | None = None,
+    gamma: float = 1.0,
+) -> np.ndarray:
+    """Builds a contiguous H×W×3 uint8 BGR display buffer without mutating ``image``.
+
+    Args:
+        image: Source ``LoadedImage``.
+        channel: One of ``"rgb"``, ``"gray"``, ``"r"``, ``"g"``, ``"b"``, or ``"a"``.
+        mask_mode: ``"auto"`` (use detected flag), ``"mask"`` (force palette), or ``"gray"`` (disable palette).
+        range_mode: ``"full"`` (canonical dtype range), ``"auto"`` (per-image min/max), or ``"manual"``.
+        vmin: Lower display bound when ``range_mode == "manual"``.
+        vmax: Upper display bound when ``range_mode == "manual"``.
+        gamma: Display gamma (1.0 is linear).
+
+    Returns:
+        Contiguous H×W×3 uint8 BGR buffer ready for ``QImage``.
+    """
+    is_default_tone = range_mode == "full" and gamma == 1.0
+    if is_default_tone and mask_mode == "auto":
+        if channel == "rgb" and image.color_display is not None:
+            return image.color_display
+        if channel in ("rgb", "gray"):
+            return image.gray_display
+
+    show_mask = (
+        mask_mode == "mask" or (mask_mode == "auto" and image.is_label_mask)
+    ) and image.gray_values.dtype.kind == "u"
+
+    if channel in ("rgb", "gray") and (channel == "gray" or image.is_single_channel):
+        if show_mask and is_default_tone:
+            return colorize_labels(image.gray_values)
+        source = image.gray_values
+    elif channel == "a" and image.alpha is not None:
+        source = image.alpha
+    elif channel in ("r", "g", "b") and not image.is_single_channel:
+        index = {"b": 0, "g": 1, "r": 2}[channel]
+        source = image.values[:, :, index]
+    elif channel == "rgb" and not image.is_single_channel:
+        source = image.values
+    else:
+        source = image.gray_values
+
+    lo: float | None = None
+    hi: float | None = None
+    if range_mode == "auto":
+        finite = source[np.isfinite(source)] if source.dtype.kind == "f" else source
+        if finite.size:
+            lo, hi = float(finite.min()), float(finite.max())
+    elif range_mode == "manual":
+        lo, hi = vmin, vmax
+
+    u8 = scale_to_uint8(source, vmin=lo, vmax=hi, gamma=gamma)
+    if u8.ndim == 2:
+        return np.ascontiguousarray(cv2.cvtColor(u8, cv2.COLOR_GRAY2BGR))
+    return u8
 
 
 def is_motion(path: Path) -> bool:
@@ -90,14 +195,17 @@ def loaded_from_array(
 
     Args:
         path: File the pixels came from. Stored on the result; not read again.
-        raw: H×W or H×W×C array. Color is BGR. Alpha and replicated channels are collapsed.
+        raw: H×W or H×W×C array. Color is BGR. Alpha is stored separately; replicated channels are collapsed.
         detect_mask: Look for a label mask. Video playback turns this off so each frame is not scanned twice.
         version: Source file identity captured before decoding a still.
 
     Returns:
         The buffers the canvas paints and labels.
     """
+    alpha: np.ndarray | None = None
     if raw.ndim == 3:
+        if raw.shape[2] >= 4:
+            alpha = np.ascontiguousarray(raw[:, :, 3])
         bgr = raw[:, :, :3]
         if detect_mask:
             is_replicated = (bgr[:, :, 0] == bgr[:, :, 1]).all() and (bgr[:, :, 1] == bgr[:, :, 2]).all()
@@ -107,7 +215,7 @@ def loaded_from_array(
 
     is_single_channel = raw.ndim == 2
     # * np.bincount is much faster than np.unique on multi-megapixel masks, which matters when browsing quickly.
-    is_label_mask = (
+    is_label_mask = bool(
         detect_mask
         and is_single_channel
         and raw.dtype.kind == "u"
@@ -115,7 +223,7 @@ def loaded_from_array(
     )
     gray_values = raw if is_single_channel else cv2.cvtColor(raw, cv2.COLOR_BGR2GRAY)
     if is_label_mask:
-        gray_display = _LABEL_PALETTE[(raw.astype(np.uint32) * LABEL_COLOR_STEP) % 256]
+        gray_display = colorize_labels(raw)
     else:
         gray_display = cv2.cvtColor(_to_uint8(gray_values), cv2.COLOR_GRAY2BGR)
 
@@ -127,6 +235,7 @@ def loaded_from_array(
         gray_display=gray_display,
         is_label_mask=is_label_mask,
         version=version,
+        alpha=alpha,
     )
 
 
