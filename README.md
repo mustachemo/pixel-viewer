@@ -24,23 +24,54 @@ without losing your place.
 
 - **Per-pixel values.** A pixel grid appears at 8×. Values appear at 24× in grayscale, and at 32× as R, G and B
   in red, green and blue.
+- **[Precision Inspector & Pixel Ruler](#precision-inspection).** Toggle a collapsible right-hand inspector
+  (**I**) with a magnified pixel loupe, RGB/BGR/HEX/HSV/LAB readouts, pinned pixel comparison (**P**),
+  jump-to-`(x, y)`, channel isolation (`R`/`G`/`B`/`A`), non-destructive display range & gamma controls,
+  live ROI histogram & statistics with NumPy slice copy, and an interactive **Pixel Ruler** (**M**) for
+  measuring Euclidean distance, `Δx`, `Δy`, and angle.
 - **[Multi-box cropping](#crop-multiple-regions).** Draw several boxes on a still image, adjust them at any
   zoom level, and save each region as a separate, lossless PNG. The original stays untouched.
 - **Folder browsing.** **←** / **→** step through every file in the folder in natural order (`img_2` before
   `img_10`), stills, GIFs and videos together. Zoom and position stay put, so you can compare the same spot
   across frames. Nearby stills are decoded in the background, so switching is instant.
-- **Made for masks.** Images whose channels are identical collapse to one value per pixel. Label masks (up to 64
-  distinct IDs) get a fixed color per ID that stays the same in every frame.
+- **Made for masks.** Images whose channels are identical collapse to one value per pixel. Label masks get a
+  collision-free, fixed color per ID (`0..255`) that stays consistent across frames, with an override in
+  **View → Mask Display**.
 - **Native and fast.** Qt with native menus, trackpad scrolling, pinch-to-zoom and Retina/HiDPI rendering. Only the
   visible pixels are drawn.
 - **Precise navigation.** Zoom always happens around the pointer. Pan by dragging or with W A S D. Press **C** to
   zoom straight to the object, and **R** to fit the whole image.
-- **Handles real data.** 8- and 16-bit PNG, TIFF, JPEG and BMP, with or without alpha.
+- **Handles real data.** 8- and 16-bit PNG, TIFF, JPEG and BMP, with or without alpha. 16-bit and float images
+  use full-dtype scaling by default so brightness stays comparable across frames, with `Auto min-max`, custom
+  `Min`/`Max`, and gamma controls in the Inspector.
 - **Animation export.** Turn the open folder, or a range of its frames, into a looping GIF, an MP4, or both, at
   whatever frame rate you set.
 - **GIFs and video.** A GIF or video in the folder is one item, beside the still images. It plays when you land on
   it. The first frame of a GIF is shown immediately while the rest decode in the background. Pause it to zoom in
   and read pixel values on that frame. A timeline under the image shows the length, the current time and the frame.
+
+## Precision inspection
+
+Press **I** (or click **Inspector**) to open the collapsible Precision Inspector panel while keeping the default
+canvas minimal.
+
+<img src="assets/precision-inspector.png" alt="Precision Inspector panel showing Display controls, 9x9 pixel loupe, RGB/BGR/HSV/LAB readout, pinned pixels, and live ROI histogram and statistics" width="800">
+
+- **Display controls.** Isolate **Original (RGB)**, **Grayscale**, **Red**, **Green**, **Blue**, or **Alpha**
+  (when present), override label-mask detection (`Auto` / `Mask` / `Grayscale`), and adjust display scaling
+  (`Full dtype`, `Auto min-max`, or manual `Min`/`Max` and `Gamma`) without altering underlying pixel values.
+- **Pixel loupe & pinning.** Inspect `(x, y)`, normalized `(u, v)`, RGB, BGR, normalized `[0, 1]`, HEX, HSV,
+  and LAB in a `5×5`, `9×9`, or `15×15` loupe. Press **P** to pin pixels for comparison, copy as Python/NumPy
+  or JSON, or jump directly to any `(x, y)` coordinate.
+- **ROI statistics & histogram.** View live per-channel `min`, `median`, `max`, `mean`, `std`, histogram, and
+  mask top-value counts for the selected crop box (or the full image), and copy the region as a NumPy slice.
+
+### Pixel ruler
+
+Press **M** (or click **Ruler**) and drag between any two pixels to measure Euclidean distance in pixels,
+`Δx`, `Δy`, and angle. Press **Esc** once to clear the measurement, and again to exit ruler mode.
+
+<img src="assets/pixel-ruler.png" alt="Pixel Ruler measuring distance, delta-x, delta-y, and angle across a ringed planet" width="800">
 
 ## Crop multiple regions
 
@@ -171,9 +202,12 @@ You can also drag an image or folder onto the window.
 | **Home** / **End** | First / last image |
 | Drag outside crop mode, **W A S D** in either mode | Pan |
 | **B** | Toggle crop mode on a still image |
+| **M** | Toggle pixel ruler (Euclidean distance, Δx, Δy, angle) |
+| **I** | Toggle Precision Inspector panel |
+| **P** | Pin hovered pixel to the Inspector comparison list |
 | Drag in crop mode, **Shift** + drag | Draw, move or resize a box; hold Shift to draw inside a box |
 | **Delete** / **Backspace**, **⌘Z** / **Ctrl+Z** | Delete the selected box, or undo the last crop edit |
-| **Esc** | Cancel the current drag, or leave crop mode |
+| **Esc** | Cancel the current drag, clear the ruler, or exit the active tool |
 | **⌘S** / **Ctrl+S** | Save the current image's boxes as separate PNGs in crop mode |
 | Scroll, pinch, **+** / **−** | Zoom around the pointer |
 | Scroll or drag the wheel on the right | Move through the folder, stills, GIFs and videos together. One notch is one file |
@@ -217,6 +251,8 @@ color, so part 7 is the same color in every frame, and each cell shows the raw I
 - **`canvas.py`** is a custom Qt widget. It draws only the visible (and changed) region, uses nearest-neighbour
   scaling so pixels stay square, snaps to whole zoom levels so the grid stays crisp, and caches rendered number
   glyphs.
+- **`inspector.py`** computes pixel color-space conversions (HSV, LAB, HEX), ROI statistics and histograms,
+  and renders the collapsible Precision Inspector panel.
 - **`export.py`** writes crops from the original pixels or exports a folder of frames to a looping GIF or MP4.
 - **`dial.py`** is the scroll wheel that rolls through every file in the open folder.
 - **`media.py`** plays one GIF or video, one frame at a time, as a normal image.

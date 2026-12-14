@@ -49,7 +49,7 @@ RANGE_OPTIONS: tuple[tuple[str, str], ...] = (
 )
 LOUPE_SIZES = (5, 9, 15)
 HISTOGRAM_BINS = 256
-PANEL_WIDTH = 310
+PANEL_WIDTH = 350
 HIST_COLORS = {
     "R": QColor(255, 85, 85, 170),
     "G": QColor(75, 225, 110, 170),
@@ -303,7 +303,7 @@ class LoupeWidget(QWidget):
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
-        self.setFixedHeight(135)
+        self.setFixedSize(96, 96)
         self._buffer: np.ndarray | None = None
         self._pixel: tuple[int, int] | None = None
         self._grid_size = 9
@@ -425,13 +425,14 @@ class InspectorPanel(QWidget):
 
         container = QWidget()
         body = QVBoxLayout(container)
-        body.setContentsMargins(10, 10, 10, 10)
-        body.setSpacing(10)
+        body.setContentsMargins(10, 8, 10, 8)
+        body.setSpacing(6)
 
         # ------------------------------ Display ------------------------------ #
         body.addWidget(_section_heading("DISPLAY"))
         display_form = QFormLayout()
-        display_form.setSpacing(6)
+        display_form.setSpacing(4)
+        display_form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.ExpandingFieldsGrow)
         self.channel_combo = QComboBox()
         for label, key in CHANNEL_OPTIONS:
             self.channel_combo.addItem(label, key)
@@ -447,14 +448,15 @@ class InspectorPanel(QWidget):
         self.vmin_spin = QDoubleSpinBox()
         self.vmax_spin = QDoubleSpinBox()
         for spin in (self.vmin_spin, self.vmax_spin):
-            spin.setRange(-1e9, 1e9)
-            spin.setDecimals(2)
+            spin.setRange(-65536.0, 65536.0)
+            spin.setDecimals(1)
+            spin.setMinimumWidth(64)
             spin.setEnabled(False)
         self.vmax_spin.setValue(255.0)
         range_row = QHBoxLayout()
         range_row.setSpacing(4)
-        range_row.addWidget(self.vmin_spin)
-        range_row.addWidget(self.vmax_spin)
+        range_row.addWidget(self.vmin_spin, 1)
+        range_row.addWidget(self.vmax_spin, 1)
 
         self.gamma_spin = QDoubleSpinBox()
         self.gamma_spin.setRange(0.1, 5.0)
@@ -491,13 +493,16 @@ class InspectorPanel(QWidget):
         body.addLayout(pixel_header)
 
         self.loupe = LoupeWidget()
-        body.addWidget(self.loupe)
-
         self._pixel_label = QLabel("Move pointer over image")
         self._pixel_label.setFont(fixed_font)
         self._pixel_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         self._pixel_label.setWordWrap(True)
-        body.addWidget(self._pixel_label)
+
+        pixel_top = QHBoxLayout()
+        pixel_top.setSpacing(8)
+        pixel_top.addWidget(self.loupe, 0, Qt.AlignmentFlag.AlignTop)
+        pixel_top.addWidget(self._pixel_label, 1)
+        body.addLayout(pixel_top)
 
         pixel_buttons = QHBoxLayout()
         pixel_buttons.setSpacing(4)
@@ -508,7 +513,8 @@ class InspectorPanel(QWidget):
         self.copy_json_button = QPushButton("JSON")
         self.copy_json_button.clicked.connect(self._copy_pixel_json)
         for btn in (self.pin_button, self.copy_py_button, self.copy_json_button):
-            pixel_buttons.addWidget(btn)
+            btn.setMinimumWidth(0)
+            pixel_buttons.addWidget(btn, 1)
         body.addLayout(pixel_buttons)
 
         jump_row = QHBoxLayout()
@@ -516,10 +522,13 @@ class InspectorPanel(QWidget):
         self.jump_x = QSpinBox()
         self.jump_x.setPrefix("x ")
         self.jump_x.setRange(0, 0)
+        self.jump_x.setMinimumWidth(64)
         self.jump_y = QSpinBox()
         self.jump_y.setPrefix("y ")
         self.jump_y.setRange(0, 0)
+        self.jump_y.setMinimumWidth(64)
         self.jump_button = QPushButton("Go")
+        self.jump_button.setMinimumWidth(44)
         self.jump_button.clicked.connect(lambda: self.jump_requested.emit(self.jump_x.value(), self.jump_y.value()))
         jump_row.addWidget(self.jump_x, 1)
         jump_row.addWidget(self.jump_y, 1)
@@ -563,6 +572,7 @@ class InspectorPanel(QWidget):
 
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         scroll.setFrameShape(QFrame.Shape.NoFrame)
         scroll.setWidget(container)
         outer = QVBoxLayout(self)
