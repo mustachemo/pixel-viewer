@@ -1,4 +1,4 @@
-"""Write a sequence of images to a looping GIF and/or an MP4 video."""
+"""Write lossless image crops, looping GIFs and MP4 videos."""
 
 # ================================== Imports ================================== #
 # Standard Library
@@ -11,7 +11,7 @@ import numpy as np
 from PIL import Image
 
 # Local
-from pixel_viewer.images import load_image
+from pixel_viewer.images import LoadedImage, load_image
 
 # ================================== Constants ================================ #
 MIN_FPS = 1
@@ -25,7 +25,7 @@ CancelCallback = Callable[[], bool]
 
 # ================================= Exceptions ================================ #
 class ExportError(Exception):
-    """The animation could not be written."""
+    """The requested files could not be written."""
 
 
 class ExportCancelled(ExportError):
@@ -63,6 +63,61 @@ class AnimationExport:
 
 
 # ================================== Writing ================================== #
+def export_crops(image: LoadedImage, boxes: Sequence[tuple[int, int, int, int]], folder: Path) -> list[Path]:
+    """Writes one new PNG per box, preserving the source's channels and bit depth.
+
+    Args:
+        image: Still image displayed when the user requested the export.
+        boxes: Pixel bounds (left, top, right, bottom), right and bottom exclusive.
+        folder: Existing destination directory.
+
+    Returns:
+        New files in box order.
+
+    Raises:
+        ExportError: If the input is invalid or a crop could not be saved.
+    """
+    width, height = image.size
+    if not boxes or any(not (0 <= x0 < x1 <= width and 0 <= y0 < y1 <= height) for x0, y0, x1, y1 in boxes):
+        raise ExportError("Select at least one crop within the image bounds.")
+
+    saved: list[Path] = []
+    number = 0
+    try:
+        # The viewer's buffers discard alpha and may collapse color channels or remap mask IDs.
+        raw = cv2.imread(str(image.path), cv2.IMREAD_UNCHANGED)
+        if raw is None:
+            raise ExportError(f"Could not decode {image.path.name}.")
+        if raw.shape[:2] != (height, width):
+            raise ExportError("Source size changed. Reopen the image before saving crops.")
+        if raw.dtype not in (np.uint8, np.uint16):
+            raise ExportError("PNG crops require an unsigned 8-bit or 16-bit image.")
+
+        for x0, y0, x1, y1 in boxes:
+            ok, png = cv2.imencode(".png", raw[y0:y1, x0:x1])
+            if not ok:
+                raise ExportError("Could not encode PNG.")
+            while True:
+                number += 1
+                path = folder / f"{image.path.stem}_crop_{number:03d}.png"
+                try:
+                    stream = path.open("xb")
+                    break
+                except FileExistsError:
+                    continue
+            try:
+                with stream:
+                    stream.write(png.tobytes())
+            except OSError:
+                path.unlink(missing_ok=True)
+                raise
+            saved.append(path)
+    except (OSError, cv2.error, ExportError) as error:
+        completed = ", ".join(path.name for path in saved) or "none"
+        raise ExportError(f"Saved in {folder}: {completed}. {error}") from error
+    return saved
+
+
 def animation_destinations(base: Path, *, gif: bool, video: bool) -> tuple[Path | None, Path | None]:
     """Returns the GIF and MP4 paths for a save location.
 
