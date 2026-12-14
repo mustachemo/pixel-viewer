@@ -24,6 +24,8 @@ without losing your place.
 
 - **Per-pixel values.** A pixel grid appears at 8×. Values appear at 24× in grayscale, and at 32× as R, G and B
   in red, green and blue.
+- **[Multi-box cropping](#crop-multiple-regions).** Draw several boxes on a still image, adjust them at any
+  zoom level, and save each region as a separate, lossless PNG. The original stays untouched.
 - **Folder browsing.** **←** / **→** step through every file in the folder in natural order (`img_2` before
   `img_10`), stills, GIFs and videos together. Zoom and position stay put, so you can compare the same spot
   across frames. Nearby stills are decoded in the background, so switching is instant.
@@ -40,19 +42,30 @@ without losing your place.
   it. The first frame of a GIF is shown immediately while the rest decode in the background. Pause it to zoom in
   and read pixel values on that frame. A timeline under the image shows the length, the current time and the frame.
 
-## Screenshots
+## Crop multiple regions
 
-<!--
-  Add screenshots to assets/ and uncomment the table below. Suggested shots (about 1200 px wide):
-    rgb.png        zoomed to 32× or more on a color image, showing the colored R G B values
-    grayscale.png  the same spot in grayscale mode (G)
-    mask.png       a label mask with its per-ID colors and values
--->
-<!--
-| Original (R G B values) | Grayscale | Label mask |
-| :---: | :---: | :---: |
-| <img src="assets/rgb.png" alt="Colored R, G and B values in each pixel" width="300"> | <img src="assets/grayscale.png" alt="One grayscale value per pixel" width="300"> | <img src="assets/mask.png" alt="Label mask with a fixed color per part ID" width="300"> |
--->
+<img src="assets/crop-demo.gif" alt="Drawing two boxes, resizing the second, saving both and opening each crop in Pixel Viewer" width="800">
+
+1. Open a still image and press **B** or click **Crop**. This pauses the slideshow.
+2. Drag to draw each box. **Shift-drag** to start inside another box. Drag a box to move it, or select it
+   and drag a corner to resize it. The numbered labels show the output dimensions in pixels.
+3. Choose **File → Save Crops…** (**⌘S** / **Ctrl+S**) and pick a folder. The viewer saves every box on the
+   current image in drawing order, skipping filenames that already exist.
+
+Boxes stay in memory as you browse the current folder. Save before changing folders or quitting.
+The PNGs preserve the original 8- or 16-bit pixel values, including alpha and mask IDs. Grayscale mode,
+mask colors, labels and grid lines only affect the display.
+
+<details>
+<summary>Example: two boxes on orbit.png and the resulting PNG files</summary>
+
+<img src="assets/crop-boxes.png" alt="Pixel Viewer showing a 348 × 348 box around a blue planet and a 486 × 294 box around a ringed planet" width="800">
+
+`orbit_crop_001.png` and `orbit_crop_002.png`:
+
+<img src="assets/orbit_crop_001.png" alt="Blue planet crop" height="200"> <img src="assets/orbit_crop_002.png" alt="Ringed planet crop" height="200">
+
+</details>
 
 ## Installation
 
@@ -156,7 +169,12 @@ You can also drag an image or folder onto the window.
 | **←** / **→** | Previous / next image in the folder |
 | **Space** | Pause or play the open GIF or video. On a still image, play through the folder. The toolbar slider sets the time between images, from 0.1 s to 5 s |
 | **Home** / **End** | First / last image |
-| Drag, **W A S D** | Pan |
+| Drag outside crop mode, **W A S D** in either mode | Pan |
+| **B** | Toggle crop mode on a still image |
+| Drag in crop mode, **Shift** + drag | Draw, move or resize a box; hold Shift to draw inside a box |
+| **Delete** / **Backspace**, **⌘Z** / **Ctrl+Z** | Delete the selected box, or undo the last crop edit |
+| **Esc** | Cancel the current drag, or leave crop mode |
+| **⌘S** / **Ctrl+S** | Save the current image's boxes as separate PNGs in crop mode |
 | Scroll, pinch, **+** / **−** | Zoom around the pointer |
 | Scroll or drag the wheel on the right | Move through the folder, stills, GIFs and videos together. One notch is one file |
 | **G** | Toggle original / grayscale |
@@ -199,7 +217,7 @@ color, so part 7 is the same color in every frame, and each cell shows the raw I
 - **`canvas.py`** is a custom Qt widget. It draws only the visible (and changed) region, uses nearest-neighbour
   scaling so pixels stay square, snaps to whole zoom levels so the grid stays crisp, and caches rendered number
   glyphs.
-- **`export.py`** writes that same order to a looping GIF or an MP4, at a frame rate you choose.
+- **`export.py`** writes crops from the original pixels or exports a folder of frames to a looping GIF or MP4.
 - **`dial.py`** is the scroll wheel that rolls through every file in the open folder.
 - **`media.py`** plays one GIF or video, one frame at a time, as a normal image.
 - **`app.py`** holds the window, native menus with shortcuts, dialogs and the command-line entry point.
