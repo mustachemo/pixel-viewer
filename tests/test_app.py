@@ -541,3 +541,99 @@ def test_wasd_reaches_canvas_through_window(window: MainWindow, frames: Path, qt
     qtbot.keyClick(window.canvas, Qt.Key.Key_S)
 
     assert window.canvas.screen_to_image(QPointF(0, 0)).y() > before.y()
+
+
+# ============================ Precision Inspection =========================== #
+def test_inspector_toggles_updates_display_and_tracks_roi(window: MainWindow, frames: Path) -> None:
+    window.open_path(frames)
+
+    assert not window.inspector.isVisible()
+    window.inspector_action.trigger()
+    assert window.inspector.isVisible()
+
+    # Channel isolation via inspector updates canvas and status bar
+    window.inspector.channel_combo.setCurrentIndex(2)  # Red
+    assert window.canvas.channel == "r"
+    assert window.mode_label.text() == "Red"
+    assert window.red_action.isChecked()
+
+    # Pinning hovered pixel via P action works and reports in status bar
+    window.canvas.cursor_moved.emit((10, 20))
+    window.pin_pixel_action.trigger()
+    assert window.inspector.pinned_count == 1
+    assert "Pinned (10, 20)" in window.statusBar().currentMessage()
+
+    # Jump to pixel centers and zooms canvas
+    window.inspector.jump_x.setValue(120)
+    window.inspector.jump_y.setValue(80)
+    window.inspector.jump_button.click()
+    assert window.canvas.zoom >= 8.0
+
+    # Drawing a crop box updates ROI statistics in the inspector
+    window.crop_action.trigger()
+    _draw_box(window, 30)
+    assert "SELECTED BOX" in window.inspector._roi_heading.text()
+
+
+def test_ruler_and_crop_are_mutually_exclusive_and_escape_clears(window: MainWindow, frames: Path, qtbot) -> None:
+    window.open_path(frames)
+    window.crop_action.trigger()
+    assert window.crop_action.isChecked()
+
+    window.ruler_action.trigger()
+    assert window.ruler_action.isChecked()
+    assert not window.crop_action.isChecked()
+
+    p0 = window.canvas.image_to_screen(QPointF(10, 10)).toPoint()
+    p1 = window.canvas.image_to_screen(QPointF(40, 50)).toPoint()
+    QTest.mousePress(window.canvas, Qt.MouseButton.LeftButton, pos=p0)
+    QTest.mouseRelease(window.canvas, Qt.MouseButton.LeftButton, pos=p1)
+    assert window.canvas.ruler_points is not None
+    assert "Ruler:" in window.statusBar().currentMessage()
+
+    # First Esc clears the ruler; second Esc exits ruler mode
+    window.escape_crop_action.trigger()
+    assert window.canvas.ruler_points is None
+    assert window.ruler_action.isChecked()
+    window.escape_crop_action.trigger()
+    assert not window.ruler_action.isChecked()
+
+
+def test_mask_display_override_and_alpha_channel_menu(window: MainWindow, tmp_path: Path) -> None:
+    mask = np.zeros((32, 32), dtype=np.uint8)
+    mask[8:16, 8:16] = 2
+    cv2.imwrite(str(tmp_path / "mask.png"), mask)
+
+    rgba = np.zeros((32, 32, 4), dtype=np.uint8)
+    rgba[:, :, 2] = 200
+    rgba[:, :, 3] = 128
+    cv2.imwrite(str(tmp_path / "rgba.png"), rgba)
+
+    window.open_path(tmp_path / "mask.png")
+    assert window.mode_label.text() == "Label mask"
+    assert not window.alpha_action.isEnabled()
+
+    window.mask_gray_action.trigger()
+    assert window.canvas.mask_mode == "gray"
+    assert window.mode_label.text() == "Original"
+
+    window.open_path(tmp_path / "rgba.png")
+    assert window.alpha_action.isEnabled()
+    window.alpha_action.trigger()
+    assert window.canvas.channel == "a"
+    assert window.mode_label.text() == "Alpha"
+
+
+def test_shortcuts_include_precision_inspection_tools(window: MainWindow, mocker) -> None:
+    captured: dict[str, str] = {}
+
+    def fake_exec(self: QMessageBox) -> int:
+        captured["text"] = self.text()
+        return 0
+
+    mocker.patch.object(QMessageBox, "exec", fake_exec)
+    window.show_shortcuts()
+
+    assert "Toggle Precision Inspector panel" in captured["text"]
+    assert "Toggle pixel ruler" in captured["text"]
+    assert "Pin hovered pixel" in captured["text"]

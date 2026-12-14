@@ -145,6 +145,11 @@ class PixelCanvas(QWidget):
         return self._image
 
     @property
+    def display_buffer(self) -> np.ndarray | None:
+        """Rendered RGB uint8 buffer currently displayed on screen, or None."""
+        return self._display_buffer
+
+    @property
     def is_fit(self) -> bool:
         """True while the whole image is scaled to fit the widget."""
         return self._is_fit

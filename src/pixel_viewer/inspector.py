@@ -697,14 +697,15 @@ class InspectorPanel(QWidget):
         lines.append(f"LAB  ({l_val:.1f}, {a_val:+.1f}, {b_val:+.1f})  [{sample.dtype_name}]")
         self._pixel_label.setText("\n".join(lines))
 
-    def pin_current_pixel(self) -> None:
-        """Adds the hovered pixel to the pinned comparison list."""
+    def pin_current_pixel(self) -> PixelSample | None:
+        """Adds the hovered pixel to the pinned comparison list and returns it."""
         if self._current_sample is None:
-            return
+            return None
         self._pinned.append(self._current_sample)
         if len(self._pinned) > 8:
             self._pinned = self._pinned[-8:]
         self._refresh_pins()
+        return self._current_sample
 
     def clear_pins(self) -> None:
         """Clears all pinned pixels."""
