@@ -107,6 +107,15 @@ def test_crops_reject_changed_dimensions_and_float_data(tmp_path: Path) -> None:
     assert not list(tmp_path.glob("*_crop_*"))
 
 
+def test_same_size_source_replacement_blocks_save(tmp_path: Path) -> None:
+    """A new image at the same path is not the image the user selected."""
+    image = load_image(_solid(tmp_path, "source.png", (17, 17, 17)))
+    _solid(tmp_path, "new.png", (99, 99, 99)).replace(image.path)
+    with pytest.raises(ExportError, match="changed"):
+        export.export_crops(image, [(0, 0, 3, 3)], tmp_path)
+    assert not list(tmp_path.glob("*_crop_*"))
+
+
 def test_failed_crop_write_keeps_completed_files(tmp_path: Path, mocker) -> None:
     """Report completed files and clean up only the failed write."""
     image = load_image(_solid(tmp_path, "source.png", (0, 20, 30)))

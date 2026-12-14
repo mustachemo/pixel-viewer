@@ -11,7 +11,7 @@ import numpy as np
 from PIL import Image
 
 # Local
-from pixel_viewer.images import LoadedImage, load_image
+from pixel_viewer.images import LoadedImage, load_image, source_version
 
 # ================================== Constants ================================ #
 MIN_FPS = 1
@@ -92,6 +92,8 @@ def export_crops(image: LoadedImage, boxes: Sequence[tuple[int, int, int, int]],
             raise ExportError("Source size changed. Reopen the image before saving crops.")
         if raw.dtype not in (np.uint8, np.uint16):
             raise ExportError("PNG crops require an unsigned 8-bit or 16-bit image.")
+        if image.version != source_version(image.path):
+            raise ExportError("Source changed. Reopen the image before saving crops.")
 
         for x0, y0, x1, y1 in boxes:
             ok, png = cv2.imencode(".png", raw[y0:y1, x0:x1])

@@ -218,6 +218,30 @@ def test_nested_crops_move_resize_and_undo(canvas: PixelCanvas, make_image) -> N
     assert canvas.crop_boxes[1] == (50, 50, 120, 140)
 
 
+def test_crop_resize_keeps_grab_offset(canvas: PixelCanvas, make_image) -> None:
+    """Grabbing off-center does not move the perpendicular edge at a reduced zoom."""
+    canvas.set_image(make_image(color_image(1600, 1200)))
+    canvas.set_crop_mode(True)
+    _drag(canvas, QPoint(50, 50), QPoint(100, 100))
+    _drag(canvas, QPoint(97, 97), QPoint(98, 97))
+    assert canvas.crop_boxes == ((100, 100, 202, 200),)
+
+
+@pytest.mark.parametrize("navigate", [True, False])
+def test_replacing_image_discards_stale_crops(canvas: PixelCanvas, make_image, navigate: bool) -> None:
+    """Reopening a changed source must not restore out-of-bounds selections."""
+    original = make_image(color_image(800, 600))
+    canvas.set_image(original)
+    canvas.set_crop_mode(True)
+    _drag(canvas, QPoint(600, 400), QPoint(700, 500))
+    if navigate:
+        canvas.set_image(make_image(color_image(800, 600)))
+    cv2.imwrite(str(original.path), color_image(100, 100))
+    canvas.set_image(load_image(original.path))
+    assert not canvas.crop_boxes
+    assert not canvas.can_undo_crop
+
+
 def test_can_move_a_tiny_crop_by_its_center(canvas: PixelCanvas, make_image) -> None:
     """Corner targets should not swallow the entire interior of a small box."""
     canvas.set_image(make_image(color_image(800, 600)))

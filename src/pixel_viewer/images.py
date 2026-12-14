@@ -28,6 +28,15 @@ _LABEL_PALETTE = cv2.applyColorMap(np.arange(256, dtype=np.uint8).reshape(256, 1
 
 
 # ================================= Dataclasses =============================== #
+type SourceVersion = tuple[int, int, int, int]
+
+
+def source_version(path: Path) -> SourceVersion:
+    """Identifies both in-place edits and replacements without retaining a second copy of the pixels."""
+    info = path.stat()
+    return info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
+
+
 @dataclass(frozen=True)
 class LoadedImage:
     """A decoded image plus the buffers the viewer paints and labels.
@@ -39,6 +48,7 @@ class LoadedImage:
         color_display: Contiguous uint8 BGR buffer for the original view, or None for single-channel images.
         gray_display: Contiguous uint8 BGR buffer for the grayscale view; label masks use a fixed color palette.
         is_label_mask: True for single-channel images holding a handful of integer part IDs.
+        version: File identity at decode time, or None for frames supplied from memory.
     """
 
     path: Path
@@ -47,6 +57,7 @@ class LoadedImage:
     color_display: np.ndarray | None
     gray_display: np.ndarray
     is_label_mask: bool
+    version: SourceVersion | None = None
 
     @property
     def is_single_channel(self) -> bool:
@@ -72,13 +83,16 @@ def is_motion(path: Path) -> bool:
     return path.suffix.lower() in MOTION_SUFFIXES
 
 
-def loaded_from_array(path: Path, raw: np.ndarray, *, detect_mask: bool = True) -> LoadedImage:
+def loaded_from_array(
+    path: Path, raw: np.ndarray, *, detect_mask: bool = True, version: SourceVersion | None = None
+) -> LoadedImage:
     """Builds the viewer buffers for an array already in OpenCV's layout.
 
     Args:
         path: File the pixels came from. Stored on the result; not read again.
         raw: H×W or H×W×C array. Color is BGR. Alpha and replicated channels are collapsed.
         detect_mask: Look for a label mask. Video playback turns this off so each frame is not scanned twice.
+        version: Source file identity captured before decoding a still.
 
     Returns:
         The buffers the canvas paints and labels.
@@ -112,6 +126,7 @@ def loaded_from_array(path: Path, raw: np.ndarray, *, detect_mask: bool = True) 
         color_display=None if is_single_channel else _to_uint8(raw),
         gray_display=gray_display,
         is_label_mask=is_label_mask,
+        version=version,
     )
 
 
@@ -130,10 +145,14 @@ def load_image(path: Path) -> LoadedImage:
     Raises:
         ValueError: If OpenCV cannot decode the file.
     """
+    try:
+        version = source_version(path)
+    except OSError as error:
+        raise ValueError(f"Could not decode image: {path}") from error
     raw = cv2.imread(str(path), cv2.IMREAD_UNCHANGED)
     if raw is None:
         raise ValueError(f"Could not decode image: {path}")
-    return loaded_from_array(path, raw)
+    return loaded_from_array(path, raw, version=version)
 
 
 def natural_sort_key(path: Path) -> list[int | str]:

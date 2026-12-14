@@ -30,7 +30,7 @@ from PySide6.QtGui import (
 from PySide6.QtWidgets import QWidget
 
 # Local
-from pixel_viewer.images import LoadedImage
+from pixel_viewer.images import LoadedImage, SourceVersion
 
 # ================================== Constants ================================ #
 ZOOM_STEPS = (1, 2, 3, 4, 6, 8, 12, 16, 24, 32, 48, 64, 96, 128)
@@ -75,6 +75,7 @@ class _CropDrag:
     start: QPointF
     anchor: QPointF | None
     boxes: tuple[CropBox, ...]
+    grab_offset: QPointF | None = None
 
 
 # ================================== Canvas =================================== #
@@ -118,7 +119,7 @@ class PixelCanvas(QWidget):
         self._crop_mode = False
         self._crop_drag: _CropDrag | None = None
         self.crop_boxes: tuple[CropBox, ...] = ()
-        self._folder_boxes: dict[Path, tuple[CropBox, ...]] = {}
+        self._folder_boxes: dict[Path, tuple[SourceVersion | None, tuple[CropBox, ...]]] = {}
         self._selected: int | None = None
         self._undo: deque[tuple[tuple[CropBox, ...], int | None]] = deque(maxlen=CROP_UNDO_LIMIT)
         self._wheel_accumulator = 0.0
@@ -172,13 +173,14 @@ class PixelCanvas(QWidget):
                 otherwise fit the new image to the widget.
         """
         had_image = self._image is not None
-        if self._image is not None and self._image.path != image.path:
+        if self._image is not None and (self._image.path != image.path or self._image.version != image.version):
             self.cancel_crop_drag()
             if self._image.path.parent != image.path.parent:
                 self._folder_boxes.clear()
             elif self.crop_boxes:
-                self._folder_boxes[self._image.path] = self.crop_boxes
-            self.crop_boxes = self._folder_boxes.pop(image.path, ())
+                self._folder_boxes[self._image.path] = self._image.version, self.crop_boxes
+            version, boxes = self._folder_boxes.pop(image.path, (None, ()))
+            self.crop_boxes = boxes if version == image.version else ()
             self._selected = None
             self._undo.clear()
         self._image = image
@@ -395,7 +397,7 @@ class PixelCanvas(QWidget):
                     offset = point - corner
                     if max(abs(offset.x()), abs(offset.y())) <= radius:
                         opposite = self.screen_to_image(rect.center() * 2 - corner)
-                        self._crop_drag = _CropDrag(start, opposite, self.crop_boxes)
+                        self._crop_drag = _CropDrag(start, opposite, self.crop_boxes, offset / self.zoom)
                         return
             for index in reversed(range(len(self.crop_boxes))):
                 if self._crop_rect(self.crop_boxes[index]).contains(point):
@@ -424,6 +426,8 @@ class PixelCanvas(QWidget):
             box = (x0 + dx, y0 + dy, x1 + dx, y1 + dy)
         else:
             # Snap fractional image coordinates outward, without gaining a pixel from float noise.
+            if drag.grab_offset is not None:
+                end -= drag.grab_offset
             bounds = QRectF(drag.anchor, end).normalized()
             if bounds.isEmpty():
                 return
