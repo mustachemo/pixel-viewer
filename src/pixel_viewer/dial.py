@@ -1,13 +1,14 @@
-"""A scroll wheel on the side of the window for moving through a folder."""
+"""A precision scroll wheel on the side of the window for moving through a folder."""
 
 # ================================== Imports ================================== #
 # Standard Library
 import math
 
 # Third-party
-from PySide6.QtCore import QEasingCurve, QPointF, QRect, QRectF, Qt, QVariantAnimation, Signal
+from PySide6.QtCore import QEasingCurve, QEvent, QPointF, QRect, QRectF, Qt, QVariantAnimation, Signal
 from PySide6.QtGui import (
     QColor,
+    QEnterEvent,
     QFont,
     QFontDatabase,
     QLinearGradient,
@@ -21,23 +22,28 @@ from PySide6.QtGui import (
 from PySide6.QtWidgets import QWidget
 
 # ================================== Constants ================================ #
-DIAL_WIDTH = 96
-RIDGE_SPACING = 9.0
+DIAL_WIDTH = 56
+WHEEL_WIDTH = 22.0
+TRACK_TOP = 48.0
+TRACK_BOTTOM = 20.0
+VISIBLE_NOTCHES_HALF = 13
 WHEEL_UNITS_PER_IMAGE = 120
 FINE_DRAG_PIXELS = 6
 DRAG_START_PIXELS = 3
 ROLL_MS = 130
 
-PANEL_COLOR = QColor(22, 25, 34)
+PANEL_COLOR = QColor(20, 23, 31)
 EDGE_COLOR = QColor(42, 49, 66)
+WELL_COLOR = QColor(12, 14, 20)
 ACCENT_COLOR = QColor(230, 179, 37)
 INDEX_COLOR = QColor(242, 244, 248)
-MUTED_COLOR = QColor(154, 163, 181)
+MUTED_COLOR = QColor(138, 148, 168)
+RAIL_BG_COLOR = QColor(34, 40, 54)
 
 
 # =================================== Dial ==================================== #
 class FrameDial(QWidget):
-    """Knurled scroll wheel. Rolling or dragging it moves through the open folder.
+    """Precision rotary scroll wheel. Rolling or dragging it moves through the open folder.
 
     Stills, GIFs and videos are one list. A short folder moves one file every few pixels of drag. A long folder
     maps the height of the wheel onto the whole folder, so one drag can reach any file. One wheel notch is one file.
@@ -67,6 +73,7 @@ class FrameDial(QWidget):
         self._count = 0
         self._label = ""
         self._offset = 0.0
+        self._hovered = False
         self._wheel_accumulator = 0.0
         self._drag_origin_y: float | None = None
         self._drag_origin_index = 0
@@ -100,7 +107,7 @@ class FrameDial(QWidget):
         Args:
             index: Selected position, clamped to the folder.
             count: Number of files. Zero draws an idle wheel.
-            label: File name shown under the wheel.
+            label: File name shown in the wheel tooltip.
         """
         count_changed = count != self._count
         self._count = max(count, 0)
@@ -108,6 +115,10 @@ class FrameDial(QWidget):
         last = max(self._count - 1, 0)
         index = min(max(index, 0), last)
         self._index = index
+        if label:
+            self.setToolTip(f"{label} ({index + 1} / {self._count}) — scroll or drag to scrub")
+        else:
+            self.setToolTip("Scroll or drag to move through images, GIFs and videos")
         if self._drag_origin_y is not None:
             self.update()
             return
@@ -131,10 +142,9 @@ class FrameDial(QWidget):
         self.index_selected.emit(clamped)
 
     def _track(self) -> QRectF:
-        """The capsule the ridges roll inside."""
-        top = 56.0
-        bottom = 36.0
-        return QRectF(26, top, 46, max(self.height() - top - bottom, 48))
+        """The sleek recessed capsule the cylindrical ticks roll inside."""
+        height = max(self.height() - TRACK_TOP - TRACK_BOTTOM, 48.0)
+        return QRectF(14.0, TRACK_TOP, WHEEL_WIDTH, height)
 
     def _pixels_per_image(self) -> float:
         """Drag distance that advances one file. Long folders use the whole wheel as the range."""
@@ -145,7 +155,7 @@ class FrameDial(QWidget):
         return travel / span
 
     def _animate_to(self, target: float) -> None:
-        """Rolls the ridges from where they are to ``target``."""
+        """Rolls the wheel from where it is to ``target``."""
         self._animation.stop()
         self._animation.setStartValue(self._offset)
         self._animation.setEndValue(target)
@@ -153,14 +163,14 @@ class FrameDial(QWidget):
 
     def _on_roll(self, value: object) -> None:
         """Applies one frame of a detent animation."""
-        if self._drag_origin_y is not None:
+        if self._drag_origin_y is not None or not isinstance(value, (int, float)):
             return
-        self._offset = float(value)  # type: ignore[arg-type]
+        self._offset = float(value)
         self.update()
 
     # -------------------------------- Paint ---------------------------------- #
     def paintEvent(self, event: QPaintEvent) -> None:
-        """Draws the housing, the knurled wheel and the file it is resting on."""
+        """Draws the slim housing, precision rotary wheel, center reticle, and progress rail."""
         del event
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
@@ -169,116 +179,153 @@ class FrameDial(QWidget):
         self._draw_heading(painter)
         track = self._track()
         self._draw_wheel(painter, track)
-        self._draw_pointer(painter, track)
-        self._draw_label(painter, track)
+        self._draw_reticle(painter, track)
+        self._draw_progress_rail(painter, track)
 
     def _draw_heading(self, painter: QPainter) -> None:
-        """Draws the 1-based index and the folder size above the wheel."""
-        index_font = QFont(QFontDatabase.systemFont(QFontDatabase.SystemFont.GeneralFont))
-        index_font.setPixelSize(18)
+        """Draws the compact 1-based index and total above the wheel."""
+        fixed = QFontDatabase.systemFont(QFontDatabase.SystemFont.FixedFont)
+        index_font = QFont(fixed)
+        index_font.setPixelSize(14)
         index_font.setWeight(QFont.Weight.DemiBold)
         painter.setFont(index_font)
         painter.setPen(INDEX_COLOR if self._count else MUTED_COLOR)
         number = "–" if self._count == 0 else str(self._index + 1)
-        painter.drawText(QRect(0, 6, self.width(), 22), Qt.AlignmentFlag.AlignCenter, number)
+        painter.drawText(QRect(2, 8, self.width() - 4, 18), Qt.AlignmentFlag.AlignCenter, number)
 
-        total_font = QFont(QFontDatabase.systemFont(QFontDatabase.SystemFont.GeneralFont))
-        total_font.setPixelSize(11)
+        total_font = QFont(fixed)
+        total_font.setPixelSize(10)
         painter.setFont(total_font)
         painter.setPen(MUTED_COLOR)
-        total = "empty" if self._count == 0 else f"of {self._count}"
-        painter.drawText(QRect(0, 28, self.width(), 16), Qt.AlignmentFlag.AlignCenter, total)
+        total = "" if self._count == 0 else f"/ {self._count}"
+        painter.drawText(QRect(2, 26, self.width() - 4, 14), Qt.AlignmentFlag.AlignCenter, total)
 
     def _draw_wheel(self, painter: QPainter, track: QRectF) -> None:
-        """Draws a cylinder whose ridges sit on the current roll position."""
-        radius = track.width() / 2
+        """Draws a recessed anodized rotary drum with cylindrical perspective tick marks."""
+        radius = track.width() / 2.0
+        well = track.adjusted(-1.5, -1.5, 1.5, 1.5)
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(WELL_COLOR)
+        painter.drawRoundedRect(well, radius + 1.5, radius + 1.5)
+
         clip = QPainterPath()
         clip.addRoundedRect(track, radius, radius)
         painter.save()
         painter.setClipPath(clip)
 
+        # Brushed dark-anodized horizontal curvature shading
         body = QLinearGradient(track.topLeft(), track.topRight())
-        body.setColorAt(0.0, QColor(8, 9, 14))
-        body.setColorAt(0.16, QColor(26, 30, 40))
-        body.setColorAt(0.46, QColor(58, 66, 84))
-        body.setColorAt(0.54, QColor(86, 96, 116))
-        body.setColorAt(0.84, QColor(30, 34, 46))
-        body.setColorAt(1.0, QColor(10, 12, 18))
+        body.setColorAt(0.0, QColor(14, 17, 24))
+        body.setColorAt(0.24, QColor(28, 33, 45))
+        body.setColorAt(0.50, QColor(44, 51, 68))
+        body.setColorAt(0.76, QColor(26, 31, 42))
+        body.setColorAt(1.0, QColor(12, 15, 22))
         painter.fillRect(track, body)
-        self._draw_ridges(painter, track)
 
-        shine = QLinearGradient(track.topLeft(), track.topRight())
-        shine.setColorAt(0.0, QColor(255, 255, 255, 0))
-        shine.setColorAt(0.46, QColor(255, 255, 255, 10))
-        shine.setColorAt(0.54, QColor(255, 255, 255, 28))
-        shine.setColorAt(0.70, QColor(255, 255, 255, 0))
-        shine.setColorAt(1.0, QColor(0, 0, 0, 40))
-        painter.fillRect(track, shine)
+        self._draw_cylindrical_ticks(painter, track)
 
-        fade = QLinearGradient(track.topLeft(), track.bottomLeft())
-        fade.setColorAt(0.0, QColor(8, 9, 14, 230))
-        fade.setColorAt(0.16, QColor(8, 9, 14, 0))
-        fade.setColorAt(0.84, QColor(8, 9, 14, 0))
-        fade.setColorAt(1.0, QColor(8, 9, 14, 230))
-        painter.fillRect(track, fade)
+        # Soft specular vertical highlight down the crown of the wheel
+        sheen = QLinearGradient(track.topLeft(), track.topRight())
+        sheen.setColorAt(0.0, QColor(255, 255, 255, 0))
+        sheen.setColorAt(0.45, QColor(255, 255, 255, 14 if self._hovered else 8))
+        sheen.setColorAt(0.55, QColor(255, 255, 255, 20 if self._hovered else 12))
+        sheen.setColorAt(0.75, QColor(255, 255, 255, 0))
+        painter.fillRect(track, sheen)
+
+        # Top and bottom depth vignette so ticks disappear smoothly into the housing
+        vignette = QLinearGradient(track.topLeft(), track.bottomLeft())
+        vignette.setColorAt(0.0, QColor(10, 12, 18, 235))
+        vignette.setColorAt(0.18, QColor(10, 12, 18, 0))
+        vignette.setColorAt(0.82, QColor(10, 12, 18, 0))
+        vignette.setColorAt(1.0, QColor(10, 12, 18, 235))
+        painter.fillRect(track, vignette)
         painter.restore()
 
-        painter.setPen(QPen(QColor(72, 80, 98), 1))
+        active = self._drag_origin_y is not None
+        bezel = QColor(230, 179, 37, 150) if active else (QColor(92, 104, 130) if self._hovered else QColor(52, 60, 78))
+        painter.setPen(QPen(bezel, 1.0))
         painter.setBrush(Qt.BrushStyle.NoBrush)
         painter.drawRoundedRect(track, radius, radius)
 
-    def _draw_ridges(self, painter: QPainter, track: QRectF) -> None:
-        """Draws the rubber grooves, shifted by the fractional part of the roll."""
-        phase = math.modf(self._offset)[0] * RIDGE_SPACING
+    def _draw_cylindrical_ticks(self, painter: QPainter, track: QRectF) -> None:
+        """Projects notch ticks onto a cylinder so spacing compresses naturally toward the poles."""
         center_y = track.center().y()
-        left = track.left() + 5
-        right = track.right() - 5
-        y = track.top() - RIDGE_SPACING + phase
-        while y < track.bottom() + RIDGE_SPACING:
-            distance = abs(y - center_y)
-            nearest = distance < RIDGE_SPACING * 0.5
-            fade = max(0.0, 1.0 - (distance / (track.height() / 2)) ** 1.3)
-            alpha = int(220 * fade)
-            if nearest and self._count > 1:
-                groove = QColor(ACCENT_COLOR)
-                groove.setAlpha(min(alpha + 40, 255))
-                highlight = QColor(255, 214, 120, min(alpha, 180))
-                thickness = 2.6
+        half_h = track.height() / 2.0
+        base = round(self._offset)
+        step_angle = (math.pi / 2.0) / VISIBLE_NOTCHES_HALF
+
+        for notch in range(base - VISIBLE_NOTCHES_HALF, base + VISIBLE_NOTCHES_HALF + 1):
+            delta = notch - self._offset
+            theta = delta * step_angle
+            if abs(theta) >= math.pi / 2.0 - 0.04:
+                continue
+            y = center_y + half_h * math.sin(theta)
+            facing = math.cos(theta)
+            is_major = notch % 5 == 0
+            is_center = abs(delta) < 0.45 and self._count > 1
+
+            inset = 3.0 if (is_major or is_center) else 5.5
+            x0 = track.left() + inset
+            x1 = track.right() - inset
+
+            if is_center:
+                color = QColor(ACCENT_COLOR)
+                color.setAlpha(int(235 * facing))
+                painter.setPen(QPen(color, 1.8, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+                painter.drawLine(QPointF(x0, y), QPointF(x1, y))
             else:
-                groove = QColor(6, 7, 10, alpha)
-                highlight = QColor(170, 180, 198, alpha // 3)
-                thickness = 2.0
-            painter.setPen(QPen(groove, thickness, Qt.PenStyle.SolidLine, Qt.PenCapStyle.FlatCap))
-            painter.drawLine(QPointF(left, y), QPointF(right, y))
-            painter.setPen(QPen(highlight, 1, Qt.PenStyle.SolidLine, Qt.PenCapStyle.FlatCap))
-            painter.drawLine(QPointF(left, y + 2.2), QPointF(right, y + 2.2))
-            y += RIDGE_SPACING
+                # Subtle dark engraved groove + crisp light edge
+                groove = QColor(8, 10, 14, int(170 * facing))
+                painter.setPen(QPen(groove, 1.2 if is_major else 1.0, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+                painter.drawLine(QPointF(x0, y), QPointF(x1, y))
+                edge_alpha = int((115 if is_major else 65) * facing)
+                edge = QColor(185, 198, 222, edge_alpha)
+                painter.setPen(QPen(edge, 0.9, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+                painter.drawLine(QPointF(x0, y + 1.1), QPointF(x1, y + 1.1))
 
-    def _draw_pointer(self, painter: QPainter, track: QRectF) -> None:
-        """Draws the fixed notch the wheel turns under."""
+    def _draw_reticle(self, painter: QPainter, track: QRectF) -> None:
+        """Draws crisp precision index marks flanking the center detent."""
         center_y = track.center().y()
-        pointer = QPainterPath()
-        pointer.moveTo(track.left() - 8, center_y)
-        pointer.lineTo(track.left() + 1, center_y - 5)
-        pointer.lineTo(track.left() + 1, center_y + 5)
-        pointer.closeSubpath()
-        painter.setPen(Qt.PenStyle.NoPen)
-        painter.setBrush(ACCENT_COLOR if self._count > 1 else MUTED_COLOR)
-        painter.drawPath(pointer)
+        color = ACCENT_COLOR if self._count > 1 else MUTED_COLOR
+        painter.setPen(QPen(color, 1.6, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+        painter.drawLine(QPointF(track.left() - 5.5, center_y), QPointF(track.left() - 2.0, center_y))
+        painter.drawLine(QPointF(track.right() + 2.0, center_y), QPointF(track.right() + 5.5, center_y))
 
-    def _draw_label(self, painter: QPainter, track: QRectF) -> None:
-        """Draws the current file name, keeping the extension visible when it is shortened."""
-        if not self._label:
+    def _draw_progress_rail(self, painter: QPainter, track: QRectF) -> None:
+        """Draws a minimalist vertical position rail showing where the current frame sits in the folder."""
+        rail_x = track.right() + 9.0
+        rail_w = 3.0
+        rail = QRectF(rail_x, track.top() + 8.0, rail_w, max(track.height() - 16.0, 12.0))
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(RAIL_BG_COLOR)
+        painter.drawRoundedRect(rail, 1.5, 1.5)
+
+        if self._count < 2:
             return
-        font = QFont(QFontDatabase.systemFont(QFontDatabase.SystemFont.GeneralFont))
-        font.setPixelSize(10)
-        painter.setFont(font)
-        painter.setPen(MUTED_COLOR)
-        rect = QRect(6, int(track.bottom()) + 8, self.width() - 12, 18)
-        text = painter.fontMetrics().elidedText(self._label, Qt.TextElideMode.ElideMiddle, rect.width())
-        painter.drawText(rect, Qt.AlignmentFlag.AlignCenter, text)
+        ratio = self._index / (self._count - 1)
+        thumb_h = max(min(rail.height() / self._count, 28.0), 10.0)
+        thumb_y = rail.top() + ratio * (rail.height() - thumb_h)
+        thumb = QRectF(rail_x, thumb_y, rail_w, thumb_h)
+        painter.setBrush(ACCENT_COLOR)
+        painter.drawRoundedRect(thumb, 1.5, 1.5)
 
     # -------------------------------- Input ---------------------------------- #
+    def enterEvent(self, event: QEnterEvent) -> None:
+        """Highlights the dial bezel on hover."""
+        self._hovered = True
+        if self._count >= 2 and self._drag_origin_y is None:
+            self.setCursor(Qt.CursorShape.OpenHandCursor)
+        self.update()
+        super().enterEvent(event)
+
+    def leaveEvent(self, event: QEvent) -> None:
+        """Restores the idle bezel when the pointer leaves."""
+        self._hovered = False
+        if self._drag_origin_y is None:
+            self.unsetCursor()
+        self.update()
+        super().leaveEvent(event)
+
     def wheelEvent(self, event: QWheelEvent) -> None:
         """Steps one file per wheel notch. Scroll down moves to a later file."""
         event.accept()
@@ -303,6 +350,7 @@ class FrameDial(QWidget):
             self._drag_origin_y = event.position().y()
             self._drag_origin_index = self._index
             self.setCursor(Qt.CursorShape.ClosedHandCursor)
+            self.update()
             event.accept()
             return
         super().mousePressEvent(event)
@@ -325,8 +373,11 @@ class FrameDial(QWidget):
         """Lets the wheel settle into the detent it landed on."""
         if event.button() == Qt.MouseButton.LeftButton and self._drag_origin_y is not None:
             self._drag_origin_y = None
-            self.unsetCursor()
+            self.setCursor(
+                Qt.CursorShape.OpenHandCursor if self._hovered and self._count >= 2 else Qt.CursorShape.ArrowCursor
+            )
             self._animate_to(float(self._index))
+            self.update()
             event.accept()
             return
         super().mouseReleaseEvent(event)
