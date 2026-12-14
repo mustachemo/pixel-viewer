@@ -6,8 +6,13 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-14
+
 ### Added
 
+- Multi-box cropping on still images (**B** to toggle crop mode, **Shift+drag** to draw inside a box,
+  **Delete/Backspace** to remove, **Cmd/Ctrl+Z** to undo, **Cmd/Ctrl+S** to save each box as a separate
+  lossless PNG preserving 8/16-bit depth, alpha, and mask IDs without overwriting existing files).
 - Export the open folder, or a frame range, as a looping GIF and/or an MP4 at a chosen frame rate
   (File → Export Animation, Ctrl+E).
 - `pixel-viewer --install` adds a clickable macOS app in `~/Applications` or a Linux application-menu
@@ -29,6 +34,11 @@ All notable changes to this project are documented here. The format follows
 - Opening a folder with no supported images explains the problem on the launch screen. The window stays
   clickable, including when Pixel Viewer is started from a terminal.
 
+### Fixed
+
+- Stop the slideshow timer when scrubbing with the dial, switching to a single-file folder, or entering
+  crop mode.
+
 ## [0.1.0] - 2026-09-24
 
 ### Added
@@ -44,5 +54,6 @@ All notable changes to this project are documented here. The format follows
   shortcuts dialog, open dialogs and drag-and-drop.
 - `pixel-viewer` command with `--gray` and `--version`.
 
-[Unreleased]: https://github.com/mustachemo/pixel-viewer/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/mustachemo/pixel-viewer/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/mustachemo/pixel-viewer/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/mustachemo/pixel-viewer/releases/tag/v0.1.0

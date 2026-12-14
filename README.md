@@ -92,13 +92,13 @@ projects. If your shell cannot find the command afterwards, run `uv tool update-
 **A specific version** (any [release tag](https://github.com/mustachemo/pixel-viewer/releases)):
 
 ```bash
-uv tool install git+https://github.com/mustachemo/pixel-viewer@v0.1.0
+uv tool install git+https://github.com/mustachemo/pixel-viewer@v0.2.0
 ```
 
 **From a release wheel** (no git needed):
 
 ```bash
-uv tool install https://github.com/mustachemo/pixel-viewer/releases/download/v0.1.0/pixel_viewer-0.1.0-py3-none-any.whl
+uv tool install https://github.com/mustachemo/pixel-viewer/releases/download/v0.2.0/pixel_viewer-0.2.0-py3-none-any.whl
 ```
 
 **Try it once without installing:**
