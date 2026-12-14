@@ -3,6 +3,7 @@
 # ================================== Imports ================================== #
 # Standard Library
 import argparse
+import math
 import sys
 import threading
 import traceback
@@ -63,6 +64,7 @@ from pixel_viewer.export import (
     export_video,
 )
 from pixel_viewer.images import VIEWABLE_SUFFIXES, ImageFolder, is_motion
+from pixel_viewer.inspector import InspectorPanel
 from pixel_viewer.install_desktop import install_launcher
 from pixel_viewer.media import MotionClip
 from pixel_viewer.theme import apply_theme, window_icon
@@ -487,6 +489,10 @@ class MainWindow(QMainWindow):
         self.dial = FrameDial()
         self.dial.hide()
         self.dial.index_selected.connect(self._scrub_to)
+        self.inspector = InspectorPanel()
+        self.inspector.hide()
+        self.inspector.display_changed.connect(self._on_inspector_display_changed)
+        self.inspector.jump_requested.connect(self._jump_to_pixel)
         self.clip_bar = ClipBar()
         self.clip_bar.pause_toggled.connect(self._on_space)
         self.clip_bar.seeked.connect(self._seek_clip)
@@ -499,6 +505,7 @@ class MainWindow(QMainWindow):
         row.setSpacing(0)
         row.addWidget(self.canvas, 1)
         row.addWidget(self.dial)
+        row.addWidget(self.inspector)
         stage_layout.addLayout(row, 1)
         stage_layout.addWidget(self.clip_bar)
         self.setCentralWidget(stage)
@@ -518,21 +525,60 @@ class MainWindow(QMainWindow):
         self.crop_action.setToolTip("Draw crop boxes (B). Shift-drag to draw inside a box.")
         self.crop_action.setEnabled(False)
         self.crop_action.toggled.connect(self._toggle_crop)
+        self.ruler_action = self._action("&Ruler", ["M"], checkable=True)
+        self.ruler_action.setToolTip("Measure pixel distance and angle (M). Esc to clear or exit.")
+        self.ruler_action.setEnabled(False)
+        self.ruler_action.toggled.connect(self._toggle_ruler)
         self.save_crops_action = self._action("Save Crops…", [QKeySequence.StandardKey.Save], self.save_crops)
         self.undo_crop_action = self._action("Undo Crop Edit", [QKeySequence.StandardKey.Undo], self.canvas.undo_crop)
         self.delete_crop_action = self._action("Delete Box", ["Delete", "Backspace"], self.canvas.delete_crop)
-        self.escape_crop_action = self._action("Cancel Drag or Exit Crop", ["Esc"], self._escape_crop)
-        self.canvas.crops_changed.connect(self._update_crop_actions)
+        self.escape_crop_action = self._action("Cancel Drag or Exit Tool", ["Esc"], self._escape_tool)
+        self.canvas.crops_changed.connect(self._on_crops_changed)
+        self.canvas.ruler_changed.connect(self._on_ruler_changed)
         self._update_crop_actions()
         self.quit_action = self._action("&Quit", [QKeySequence.StandardKey.Quit, "Q"], self.close)
 
-        self.original_action = self._action("&Original", [], lambda: self.canvas.set_gray(False), checkable=True)
-        self.gray_action = self._action("&Grayscale", [], lambda: self.canvas.set_gray(True), checkable=True)
+        self.original_action = self._action("&Original", [], lambda: self._set_channel("rgb"), checkable=True)
+        self.gray_action = self._action("&Grayscale", [], lambda: self._set_channel("gray"), checkable=True)
+        self.red_action = self._action("&Red Channel", [], lambda: self._set_channel("r"), checkable=True)
+        self.green_action = self._action("&Green Channel", [], lambda: self._set_channel("g"), checkable=True)
+        self.blue_action = self._action("&Blue Channel", [], lambda: self._set_channel("b"), checkable=True)
+        self.alpha_action = self._action("&Alpha Channel", [], lambda: self._set_channel("a"), checkable=True)
+        self.alpha_action.setEnabled(False)
+        self._channel_actions = {
+            "rgb": self.original_action,
+            "gray": self.gray_action,
+            "r": self.red_action,
+            "g": self.green_action,
+            "b": self.blue_action,
+            "a": self.alpha_action,
+        }
         mode_group = QActionGroup(self)
-        mode_group.addAction(self.original_action)
-        mode_group.addAction(self.gray_action)
+        for action in self._channel_actions.values():
+            mode_group.addAction(action)
         (self.gray_action if gray else self.original_action).setChecked(True)
         self.toggle_gray_action = self._action("&Toggle Grayscale", ["G"], self._toggle_gray)
+
+        self.mask_auto_action = self._action("Auto Detect", [], lambda: self._set_mask_mode("auto"), checkable=True)
+        self.mask_force_action = self._action(
+            "Force Label Mask", [], lambda: self._set_mask_mode("mask"), checkable=True
+        )
+        self.mask_gray_action = self._action("Force Grayscale", [], lambda: self._set_mask_mode("gray"), checkable=True)
+        self._mask_actions = {
+            "auto": self.mask_auto_action,
+            "mask": self.mask_force_action,
+            "gray": self.mask_gray_action,
+        }
+        mask_group = QActionGroup(self)
+        for action in self._mask_actions.values():
+            mask_group.addAction(action)
+        self.mask_auto_action.setChecked(True)
+
+        self.inspector_action = self._action("&Inspector", ["I"], checkable=True)
+        self.inspector_action.setToolTip("Toggle Precision Inspector panel (I)")
+        self.inspector_action.toggled.connect(self._toggle_inspector)
+        self.pin_pixel_action = self._action("&Pin Pixel", ["P"], self._pin_current_pixel)
+
         self.zoom_in_action = self._action(
             "Zoom &In", ["+", "=", QKeySequence.StandardKey.ZoomIn], lambda: self._zoom(1)
         )
@@ -573,10 +619,23 @@ class MainWindow(QMainWindow):
         file_menu.addAction(self.quit_action)
         edit_menu = menu_bar.addMenu("&Edit")
         edit_menu.addActions(
-            [self.crop_action, self.undo_crop_action, self.delete_crop_action, self.escape_crop_action]
+            [
+                self.crop_action,
+                self.ruler_action,
+                self.pin_pixel_action,
+                self.undo_crop_action,
+                self.delete_crop_action,
+                self.escape_crop_action,
+            ]
         )
         view_menu = menu_bar.addMenu("&View")
         view_menu.addActions([self.original_action, self.gray_action, self.toggle_gray_action])
+        channel_menu = view_menu.addMenu("&Channel")
+        channel_menu.addActions(list(self._channel_actions.values()))
+        mask_menu = view_menu.addMenu("&Mask Display")
+        mask_menu.addActions(list(self._mask_actions.values()))
+        view_menu.addSeparator()
+        view_menu.addActions([self.inspector_action])
         view_menu.addSeparator()
         view_menu.addActions([self.zoom_in_action, self.zoom_out_action, self.fit_action, self.find_action])
         go_menu = menu_bar.addMenu("&Go")
@@ -590,6 +649,8 @@ class MainWindow(QMainWindow):
         self.next_action.setIconText("Next")
         self.play_action.setIconText("Play")
         self.gray_action.setIconText("Gray")
+        self.ruler_action.setIconText("Ruler")
+        self.inspector_action.setIconText("Inspector")
         self.zoom_in_action.setIconText("+")
         self.zoom_out_action.setIconText("−")
         self.fit_action.setIconText("Fit")
@@ -602,12 +663,12 @@ class MainWindow(QMainWindow):
         toolbar.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
         toolbar.addAction(self.open_action)
         toolbar.addSeparator()
-        toolbar.addActions([self.crop_action, self.save_crops_action])
+        toolbar.addActions([self.crop_action, self.save_crops_action, self.ruler_action])
         toolbar.addSeparator()
         toolbar.addActions([self.previous_action, self.next_action, self.play_action])
         toolbar.addWidget(self._playback_controls())
         toolbar.addSeparator()
-        toolbar.addActions([self.original_action, self.gray_action])
+        toolbar.addActions([self.original_action, self.gray_action, self.inspector_action])
         toolbar.addSeparator()
         toolbar.addActions([self.zoom_out_action, self.zoom_in_action, self.fit_action, self.find_action])
         toolbar.addSeparator()
@@ -799,6 +860,8 @@ class MainWindow(QMainWindow):
             return
         self.canvas.set_image(frame, keep_view=True)
         self.clip_bar.show_position(self._clip)
+        if self.inspector.isVisible():
+            self._sync_inspector()
         self._clip_timer.setInterval(self._clip.delay_ms)
 
     def _seek_clip(self, index: int) -> None:
@@ -847,6 +910,8 @@ class MainWindow(QMainWindow):
             return
         self.canvas.set_image(frame, keep_view=True)
         self.clip_bar.show_position(self._clip)
+        if self.inspector.isVisible():
+            self._sync_inspector()
 
     def _close_clip(self) -> None:
         """Stops playback and releases the decoder."""
@@ -902,13 +967,17 @@ class MainWindow(QMainWindow):
                 self.canvas.set_image(self._folder.current(), keep_view=keep_view)
         except ValueError as error:
             self.crop_action.setEnabled(False)
+            self.ruler_action.setEnabled(self.canvas.image is not None)
             self.statusBar().showMessage(str(error), STATUS_MESSAGE_MS)
         else:
             self.crop_action.setEnabled(not is_motion(path))
+            self.ruler_action.setEnabled(True)
             self.statusBar().clearMessage()
             self.empty_state.show_message(None)
         if not self.crop_action.isEnabled():
             self.crop_action.setChecked(False)
+        if not self.ruler_action.isEnabled():
+            self.ruler_action.setChecked(False)
         self._update_crop_actions()
         # * Qt adds the app name itself (and on macOS a proxy icon for the file), so the title is just the file.
         self.setWindowFilePath(str(path))
@@ -929,6 +998,7 @@ class MainWindow(QMainWindow):
         self.dial.set_position(index, count, path.name)
         self.dial.setVisible(count > 0)
         self.empty_state.setVisible(self.canvas.image is None)
+        self._sync_inspector()
         self._update_status()
 
     # -------------------------------- Crops ---------------------------------- #
@@ -936,27 +1006,68 @@ class MainWindow(QMainWindow):
         """Keeps the current image still while editing boxes."""
         if enabled:
             self.play_action.setChecked(False)
+            self.ruler_action.setChecked(False)
             self.canvas.setFocus()
             self.statusBar().showMessage("Drag to crop · Shift-drag inside a box · Esc to exit", STATUS_MESSAGE_MS)
         self.canvas.set_crop_mode(enabled)
         self._update_crop_actions()
 
+    def _toggle_ruler(self, enabled: bool) -> None:
+        """Toggles the pixel ruler tool (mutually exclusive with crop mode)."""
+        if enabled:
+            self.crop_action.setChecked(False)
+            self.canvas.setFocus()
+            self.statusBar().showMessage("Drag between two pixels to measure · Esc to clear or exit", STATUS_MESSAGE_MS)
+        self.canvas.set_ruler_mode(enabled)
+        self._update_crop_actions()
+
+    def _on_ruler_changed(self, points: object) -> None:
+        """Reports the active ruler distance and angle in the status bar."""
+        if not isinstance(points, tuple) or len(points) != 2:
+            return
+        (x0, y0), (x1, y1) = points
+        dx = x1 - x0
+        dy = y1 - y0
+        dist = math.hypot(dx, dy)
+        angle = math.degrees(math.atan2(dy, dx))
+        self.statusBar().showMessage(
+            f"Ruler: ({x0}, {y0}) → ({x1}, {y1})  ·  d = {dist:.2f} px  (Δx {dx:+d}, Δy {dy:+d}, {angle:.1f}°)",
+            STATUS_MESSAGE_MS,
+        )
+
+    def _on_crops_changed(self) -> None:
+        """Updates crop actions and refreshes ROI statistics in the inspector."""
+        self._update_crop_actions()
+        if self.inspector.isVisible():
+            self.inspector.set_image(
+                self.canvas.image,
+                display_buffer=self.canvas.display_buffer,
+                box=self.canvas.selected_crop_box,
+            )
+
     def _update_crop_actions(self) -> None:
         """Only allow edits and saving when the selection is stable."""
         active = self.crop_action.isChecked()
         ready = active and not self.canvas.dragging_crop
-        self.escape_crop_action.setEnabled(active)
+        self.escape_crop_action.setEnabled(active or self.ruler_action.isChecked())
         self.undo_crop_action.setEnabled(ready and self.canvas.can_undo_crop)
         self.delete_crop_action.setEnabled(ready and self.canvas.has_selected_crop)
         self.save_crops_action.setEnabled(ready and bool(self.canvas.crop_boxes))
         self.save_crops_action.setVisible(active)
 
-    def _escape_crop(self) -> None:
-        """Cancels just the in-flight gesture, or returns to panning."""
-        if self.canvas.dragging_crop:
-            self.canvas.cancel_crop_drag()
-        else:
-            self.crop_action.setChecked(False)
+    def _escape_tool(self) -> None:
+        """Cancels an in-flight drag, clears the ruler, or exits crop/ruler mode."""
+        if self.crop_action.isChecked():
+            if self.canvas.dragging_crop:
+                self.canvas.cancel_crop_drag()
+            else:
+                self.crop_action.setChecked(False)
+            return
+        if self.ruler_action.isChecked():
+            if self.canvas.ruler_points is not None:
+                self.canvas.clear_ruler()
+            else:
+                self.ruler_action.setChecked(False)
 
     def save_crops(self) -> None:
         """Asks for a folder without a nested event loop, binding the save to the current image and boxes."""
@@ -986,9 +1097,85 @@ class MainWindow(QMainWindow):
         dialog.open()
 
     # ------------------------------- View ------------------------------------ #
+    def _set_channel(self, channel: str) -> None:
+        """Sets the canvas display channel and syncs menu + inspector state."""
+        self.canvas.set_display_options(channel=channel)
+        self._sync_inspector()
+
+    def _set_mask_mode(self, mask_mode: str) -> None:
+        """Sets the label-mask coloring override and syncs menu + inspector state."""
+        self.canvas.set_display_options(mask_mode=mask_mode)
+        self._sync_inspector()
+
     def _toggle_gray(self) -> None:
         """Switches between the original and grayscale views."""
-        (self.original_action if self.gray_action.isChecked() else self.gray_action).trigger()
+        (self.original_action if self.canvas.channel == "gray" else self.gray_action).trigger()
+
+    def _toggle_inspector(self, visible: bool) -> None:
+        """Shows or hides the Precision Inspector panel."""
+        self.inspector.setVisible(visible)
+        if visible:
+            self._sync_inspector()
+
+    def _on_inspector_display_changed(self, options: dict[str, object]) -> None:
+        """Applies display settings emitted by the Precision Inspector panel."""
+        vmin_raw = options.get("vmin")
+        vmax_raw = options.get("vmax")
+        gamma_raw = options.get("gamma")
+        self.canvas.set_display_options(
+            channel=str(options.get("channel", self.canvas.channel)),
+            mask_mode=str(options.get("mask_mode", self.canvas.mask_mode)),
+            range_mode=str(options.get("range_mode", self.canvas.range_mode)),
+            vmin=float(vmin_raw) if isinstance(vmin_raw, (int, float)) else None,
+            vmax=float(vmax_raw) if isinstance(vmax_raw, (int, float)) else None,
+            gamma=float(gamma_raw) if isinstance(gamma_raw, (int, float)) else self.canvas.gamma,
+        )
+        channel_action = self._channel_actions.get(self.canvas.channel)
+        if channel_action is not None:
+            channel_action.setChecked(True)
+        mask_action = self._mask_actions.get(self.canvas.mask_mode)
+        if mask_action is not None:
+            mask_action.setChecked(True)
+        self.inspector.set_image(
+            self.canvas.image,
+            display_buffer=self.canvas.display_buffer,
+            box=self.canvas.selected_crop_box,
+        )
+
+    def _sync_inspector(self) -> None:
+        """Pushes the current image, display buffer, ROI, and display controls to the inspector."""
+        channel_action = self._channel_actions.get(self.canvas.channel)
+        if channel_action is not None:
+            channel_action.setChecked(True)
+        mask_action = self._mask_actions.get(self.canvas.mask_mode)
+        if mask_action is not None:
+            mask_action.setChecked(True)
+        self.inspector.sync_display(
+            channel=self.canvas.channel,
+            mask_mode=self.canvas.mask_mode,
+            range_mode=self.canvas.range_mode,
+            gamma=self.canvas.gamma,
+        )
+        self.inspector.set_image(
+            self.canvas.image,
+            display_buffer=self.canvas.display_buffer,
+            box=self.canvas.selected_crop_box,
+        )
+
+    def _jump_to_pixel(self, x: int, y: int) -> None:
+        """Centers the canvas on ``(x, y)`` and updates the live inspector readout."""
+        self.canvas.center_on(x, y, min_zoom=8)
+        self.inspector.set_cursor((x, y))
+        self.canvas.setFocus()
+
+    def _pin_current_pixel(self) -> None:
+        """Pins the hovered pixel in the Precision Inspector comparison list."""
+        sample = self.inspector.pin_current_pixel()
+        if sample is not None:
+            self.statusBar().showMessage(
+                f"Pinned ({sample.x}, {sample.y}) · {sample.hex_color}",
+                STATUS_MESSAGE_MS,
+            )
 
     def _zoom(self, steps: int) -> None:
         """Zooms around the pointer when it is over the canvas, otherwise around the centre."""
@@ -1010,11 +1197,14 @@ class MainWindow(QMainWindow):
             ("Home End", "First / last image"),
             ("Drag, W A S D", "Pan"),
             ("B", "Toggle crop mode on a still image"),
+            ("M", "Toggle pixel ruler (distance, Δx, Δy, angle)"),
+            ("I", "Toggle Precision Inspector panel"),
+            ("P", "Pin hovered pixel to Inspector"),
             ("Drag in crop mode", "Draw, move a box, or resize a selected corner"),
             ("Shift + drag", "Draw a new box inside another"),
             ("Delete, Backspace", "Remove selected box"),
             (undo_keys, "Undo crop edit"),
-            ("Esc", "Cancel drag or exit crop mode"),
+            ("Esc", "Cancel drag, clear ruler, or exit tool"),
             (save_keys, "Save crops as separate PNG files"),
             ("Scroll, pinch, + −", "Zoom at the pointer"),
             ("Scroll or drag the wheel", "Move through images, GIFs and videos"),
@@ -1039,6 +1229,7 @@ class MainWindow(QMainWindow):
     def _show_cursor(self, pixel: tuple[int, int] | None) -> None:
         """Shows the image pixel under the pointer."""
         self.cursor_label.setText("x     –  y     –" if pixel is None else f"x {pixel[0]:>5}  y {pixel[1]:>5}")
+        self.inspector.set_cursor(pixel)
 
     def _update_status(self) -> None:
         """Refreshes the file, position, mode and zoom labels."""
@@ -1052,18 +1243,35 @@ class MainWindow(QMainWindow):
         width, height = image.size
         self.file_label.setText(f"{image.path.name}  ·  {width} × {height}")
         self.position_label.setText(f"{self._folder.index + 1:>{len(str(count))}} / {count}")
-        if image.is_label_mask:
+        use_mask = self.canvas.mask_mode == "mask" or (self.canvas.mask_mode == "auto" and image.is_label_mask)
+        if use_mask and self.canvas.channel in ("rgb", "gray"):
             mode = "Label mask"
         else:
-            mode = "Grayscale" if self.canvas.is_gray else "Original"
+            channel_names = {
+                "rgb": "Original",
+                "gray": "Grayscale",
+                "r": "Red",
+                "g": "Green",
+                "b": "Blue",
+                "a": "Alpha",
+            }
+            mode = channel_names.get(self.canvas.channel, "Original")
         if self._clip is not None:
             kind = "GIF" if self._clip.path.suffix.lower() == ".gif" else "Video"
             mode = f"{kind} · {mode}"
         self.mode_label.setText(mode)
         zoom = self.canvas.zoom
         self.zoom_label.setText(f"Fit {zoom:.0%}" if self.canvas.is_fit else f"{zoom:g}×")
-        for action in (self.original_action, self.gray_action, self.toggle_gray_action):
+        for action in (
+            self.original_action,
+            self.gray_action,
+            self.red_action,
+            self.green_action,
+            self.blue_action,
+            self.toggle_gray_action,
+        ):
             action.setEnabled(not image.is_single_channel)
+        self.alpha_action.setEnabled(image.alpha is not None)
 
     # -------------------------------- Export --------------------------------- #
     def export_animation(self) -> None:
