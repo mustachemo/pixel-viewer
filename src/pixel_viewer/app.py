@@ -58,6 +58,7 @@ from pixel_viewer.export import (
     ExportCancelled,
     ExportError,
     animation_destinations,
+    export_crops,
     export_gif,
     export_video,
 )
@@ -513,6 +514,16 @@ class MainWindow(QMainWindow):
         self.export_action = self._action("Export &Animation…", ["Ctrl+E"], self.export_animation)
         self.export_action.setIcon(style.standardIcon(QStyle.StandardPixmap.SP_DialogSaveButton))
         self.export_action.setEnabled(False)
+        self.crop_action = self._action("&Crop", ["B"], checkable=True)
+        self.crop_action.setToolTip("Draw crop boxes (B). Shift-drag to draw inside a box.")
+        self.crop_action.setEnabled(False)
+        self.crop_action.toggled.connect(self._toggle_crop)
+        self.save_crops_action = self._action("Save Crops…", [QKeySequence.StandardKey.Save], self.save_crops)
+        self.undo_crop_action = self._action("Undo Crop Edit", [QKeySequence.StandardKey.Undo], self.canvas.undo_crop)
+        self.delete_crop_action = self._action("Delete Box", ["Delete", "Backspace"], self.canvas.delete_crop)
+        self.escape_crop_action = self._action("Cancel Drag or Exit Crop", ["Esc"], self._escape_crop)
+        self.canvas.crops_changed.connect(self._update_crop_actions)
+        self._update_crop_actions()
         self.quit_action = self._action("&Quit", [QKeySequence.StandardKey.Quit, "Q"], self.close)
 
         self.original_action = self._action("&Original", [], lambda: self.canvas.set_gray(False), checkable=True)
@@ -535,7 +546,8 @@ class MainWindow(QMainWindow):
         self.previous_action.setIcon(style.standardIcon(QStyle.StandardPixmap.SP_ArrowBack))
         self.next_action = self._action("&Next Image", ["Right"], lambda: self._go_by(1))
         self.next_action.setIcon(style.standardIcon(QStyle.StandardPixmap.SP_ArrowForward))
-        self.play_action = self._action("&Play", [], self._toggle_play, checkable=True)
+        self.play_action = self._action("&Play", [], checkable=True)
+        self.play_action.toggled.connect(self._toggle_play)
         self.play_action.setEnabled(False)
         self.play_timer = QTimer(self)
         self.play_timer.timeout.connect(self._play_next)
@@ -556,9 +568,13 @@ class MainWindow(QMainWindow):
         file_menu = menu_bar.addMenu("&File")
         file_menu.addActions([self.open_action, self.open_folder_action])
         file_menu.addSeparator()
-        file_menu.addAction(self.export_action)
+        file_menu.addActions([self.save_crops_action, self.export_action])
         file_menu.addSeparator()
         file_menu.addAction(self.quit_action)
+        edit_menu = menu_bar.addMenu("&Edit")
+        edit_menu.addActions(
+            [self.crop_action, self.undo_crop_action, self.delete_crop_action, self.escape_crop_action]
+        )
         view_menu = menu_bar.addMenu("&View")
         view_menu.addActions([self.original_action, self.gray_action, self.toggle_gray_action])
         view_menu.addSeparator()
@@ -585,6 +601,8 @@ class MainWindow(QMainWindow):
         toolbar.setMovable(False)
         toolbar.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
         toolbar.addAction(self.open_action)
+        toolbar.addSeparator()
+        toolbar.addActions([self.crop_action, self.save_crops_action])
         toolbar.addSeparator()
         toolbar.addActions([self.previous_action, self.next_action, self.play_action])
         toolbar.addWidget(self._playback_controls())
@@ -622,14 +640,15 @@ class MainWindow(QMainWindow):
         self,
         text: str,
         shortcuts: Sequence[str | QKeySequence.StandardKey],
-        slot: Callable[[], object],
+        slot: Callable[[], object] | None = None,
         checkable: bool = False,
     ) -> QAction:
         """Creates a window-wide action with one or more shortcuts."""
         action = QAction(text, self)
         action.setShortcuts([QKeySequence(shortcut) for shortcut in shortcuts])
         action.setCheckable(checkable)
-        action.triggered.connect(slot)
+        if slot is not None:
+            action.triggered.connect(slot)
         self.addAction(action)
         return action
 
@@ -731,6 +750,7 @@ class MainWindow(QMainWindow):
         self.play_action.setIconText("Pause" if playing else "Play")
         self.play_action.setText("&Pause" if playing else "&Play")
         if playing:
+            self.crop_action.setChecked(False)
             self.play_timer.start(self.speed_slider.value())
         else:
             self.play_timer.stop()
@@ -868,6 +888,7 @@ class MainWindow(QMainWindow):
         assert self._folder is not None
         path = self._folder.current_path
         self._close_clip()
+        self.canvas.cancel_crop_drag()
         try:
             if is_motion(path):
                 clip = MotionClip(path)
@@ -880,9 +901,15 @@ class MainWindow(QMainWindow):
             else:
                 self.canvas.set_image(self._folder.current(), keep_view=keep_view)
         except ValueError as error:
+            self.crop_action.setEnabled(False)
             self.statusBar().showMessage(str(error), STATUS_MESSAGE_MS)
         else:
+            self.crop_action.setEnabled(not is_motion(path))
+            self.statusBar().clearMessage()
             self.empty_state.show_message(None)
+        if not self.crop_action.isEnabled():
+            self.crop_action.setChecked(False)
+        self._update_crop_actions()
         # * Qt adds the app name itself (and on macOS a proxy icon for the file), so the title is just the file.
         self.setWindowFilePath(str(path))
         self.setWindowTitle(path.name)
@@ -904,6 +931,60 @@ class MainWindow(QMainWindow):
         self.empty_state.setVisible(self.canvas.image is None)
         self._update_status()
 
+    # -------------------------------- Crops ---------------------------------- #
+    def _toggle_crop(self, enabled: bool) -> None:
+        """Keeps the current image still while editing boxes."""
+        if enabled:
+            self.play_action.setChecked(False)
+            self.canvas.setFocus()
+            self.statusBar().showMessage("Drag to crop · Shift-drag inside a box · Esc to exit", STATUS_MESSAGE_MS)
+        self.canvas.set_crop_mode(enabled)
+        self._update_crop_actions()
+
+    def _update_crop_actions(self) -> None:
+        """Only allow edits and saving when the selection is stable."""
+        active = self.crop_action.isChecked()
+        ready = active and not self.canvas.dragging_crop
+        self.escape_crop_action.setEnabled(active)
+        self.undo_crop_action.setEnabled(ready and self.canvas.can_undo_crop)
+        self.delete_crop_action.setEnabled(ready and self.canvas.has_selected_crop)
+        self.save_crops_action.setEnabled(ready and bool(self.canvas.crop_boxes))
+        self.save_crops_action.setVisible(active)
+
+    def _escape_crop(self) -> None:
+        """Cancels just the in-flight gesture, or returns to panning."""
+        if self.canvas.dragging_crop:
+            self.canvas.cancel_crop_drag()
+        else:
+            self.crop_action.setChecked(False)
+
+    def save_crops(self) -> None:
+        """Asks for a folder without a nested event loop, binding the save to the current image and boxes."""
+        image = self.canvas.image
+        boxes = self.canvas.crop_boxes
+        if image is None or not self.save_crops_action.isEnabled():
+            return
+
+        def save(directory: str) -> None:
+            """Reports the output location or an error without discarding the boxes."""
+            try:
+                paths = export_crops(image, boxes, Path(directory))
+            except ExportError as error:
+                message = QMessageBox(QMessageBox.Icon.Warning, "Cannot Save Crops", str(error), parent=self)
+                message.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+                message.open()
+                return
+            noun = "crop" if len(paths) == 1 else "crops"
+            self.statusBar().showMessage(f"Saved {len(paths)} {noun} to {directory}", STATUS_MESSAGE_MS)
+
+        dialog = QFileDialog(self, "Save Crops", str(image.path.parent))
+        dialog.setFileMode(QFileDialog.FileMode.Directory)
+        dialog.setOption(QFileDialog.Option.ShowDirsOnly)
+        dialog.setLabelText(QFileDialog.DialogLabel.Accept, "Save Crops")
+        dialog.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+        dialog.fileSelected.connect(save)
+        dialog.open()
+
     # ------------------------------- View ------------------------------------ #
     def _toggle_gray(self) -> None:
         """Switches between the original and grayscale views."""
@@ -920,12 +1001,21 @@ class MainWindow(QMainWindow):
         """Shows a table of keyboard and mouse controls."""
         open_keys = self.open_action.shortcut().toString(QKeySequence.SequenceFormat.NativeText)
         export_keys = self.export_action.shortcut().toString(QKeySequence.SequenceFormat.NativeText)
+        save_keys = self.save_crops_action.shortcut().toString(QKeySequence.SequenceFormat.NativeText)
+        undo_keys = self.undo_crop_action.shortcut().toString(QKeySequence.SequenceFormat.NativeText)
         quit_keys = self.quit_action.shortcuts()[0].toString(QKeySequence.SequenceFormat.NativeText)
         rows = [
             ("← →", "Previous / next image in the folder"),
             ("Space", "Pause a GIF or video, or play through the folder"),
             ("Home End", "First / last image"),
             ("Drag, W A S D", "Pan"),
+            ("B", "Toggle crop mode on a still image"),
+            ("Drag in crop mode", "Draw, move a box, or resize a selected corner"),
+            ("Shift + drag", "Draw a new box inside another"),
+            ("Delete, Backspace", "Remove selected box"),
+            (undo_keys, "Undo crop edit"),
+            ("Esc", "Cancel drag or exit crop mode"),
+            (save_keys, "Save crops as separate PNG files"),
             ("Scroll, pinch, + −", "Zoom at the pointer"),
             ("Scroll or drag the wheel", "Move through images, GIFs and videos"),
             ("G", "Toggle original / grayscale"),

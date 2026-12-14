@@ -3,6 +3,9 @@
 # ================================== Imports ================================== #
 # Standard Library
 import math
+from collections import deque
+from dataclasses import dataclass
+from pathlib import Path
 
 # Third-party
 import numpy as np
@@ -27,7 +30,7 @@ from PySide6.QtGui import (
 from PySide6.QtWidgets import QWidget
 
 # Local
-from pixel_viewer.images import LoadedImage
+from pixel_viewer.images import LoadedImage, SourceVersion
 
 # ================================== Constants ================================ #
 ZOOM_STEPS = (1, 2, 3, 4, 6, 8, 12, 16, 24, 32, 48, 64, 96, 128)
@@ -41,6 +44,9 @@ WHEEL_UNITS_PER_STEP = 120
 PINCH_PER_STEP = 0.12
 MIN_FONT_PIXELS = 6
 GLYPH_CACHE_LIMIT = 4096
+CROP_HANDLE_RADIUS = 6
+CROP_UNDO_LIMIT = 100
+CROP_COLOR = QColor(61, 214, 140)
 
 BACKGROUND_COLOR = QColor(18, 20, 26)
 GRID_COLOR = QColor(70, 70, 70)
@@ -59,6 +65,19 @@ WASD_PAN_DIRECTIONS = {
 }
 
 
+type CropBox = tuple[int, int, int, int]
+
+
+@dataclass(frozen=True)
+class _CropDrag:
+    """One gesture in image coordinates. A missing anchor means move instead of draw/resize."""
+
+    start: QPointF
+    anchor: QPointF | None
+    boxes: tuple[CropBox, ...]
+    grab_offset: QPointF | None = None
+
+
 # ================================== Canvas =================================== #
 class PixelCanvas(QWidget):
     """Paints one image at discrete zoom levels, with a pixel grid and value labels when zoomed in.
@@ -74,6 +93,7 @@ class PixelCanvas(QWidget):
 
     cursor_moved = Signal(object)
     view_changed = Signal()
+    crops_changed = Signal()
 
     def __init__(self, parent: QWidget | None = None) -> None:
         """Creates an empty canvas.
@@ -96,6 +116,12 @@ class PixelCanvas(QWidget):
         self._center = QPointF()
         self._hover: tuple[int, int] | None = None
         self._drag_last: QPointF | None = None
+        self._crop_mode = False
+        self._crop_drag: _CropDrag | None = None
+        self.crop_boxes: tuple[CropBox, ...] = ()
+        self._folder_boxes: dict[Path, tuple[SourceVersion | None, tuple[CropBox, ...]]] = {}
+        self._selected: int | None = None
+        self._undo: deque[tuple[tuple[CropBox, ...], int | None]] = deque(maxlen=CROP_UNDO_LIMIT)
         self._wheel_accumulator = 0.0
         self._pinch_accumulator = 0.0
         self._glyph_cache: dict[tuple[str, int, bool, int, float], QPixmap] = {}
@@ -147,6 +173,16 @@ class PixelCanvas(QWidget):
                 otherwise fit the new image to the widget.
         """
         had_image = self._image is not None
+        if self._image is not None and (self._image.path != image.path or self._image.version != image.version):
+            self.cancel_crop_drag()
+            if self._image.path.parent != image.path.parent:
+                self._folder_boxes.clear()
+            elif self.crop_boxes:
+                self._folder_boxes[self._image.path] = self._image.version, self.crop_boxes
+            version, boxes = self._folder_boxes.pop(image.path, (None, ()))
+            self.crop_boxes = boxes if version == image.version else ()
+            self._selected = None
+            self._undo.clear()
         self._image = image
         # * QImage wraps the numpy buffers without copying; the LoadedImage held above keeps them alive.
         width, height = image.size
@@ -295,6 +331,116 @@ class PixelCanvas(QWidget):
         if self.underMouse():
             self._set_hover(self.pixel_at(self.mapFromGlobal(QCursor.pos()).toPointF()))
 
+    # -------------------------------- Crops ---------------------------------- #
+    @property
+    def dragging_crop(self) -> bool:
+        """Whether the displayed boxes include a provisional edit."""
+        return self._crop_drag is not None
+
+    @property
+    def can_undo_crop(self) -> bool:
+        """Whether this image has a committed edit to undo."""
+        return bool(self._undo)
+
+    @property
+    def has_selected_crop(self) -> bool:
+        """Whether a box is selected for editing."""
+        return self._selected is not None
+
+    def set_crop_mode(self, enabled: bool) -> None:
+        """Switches between editing crop boxes and panning, retaining committed boxes."""
+        self.cancel_crop_drag()
+        self._crop_mode = enabled
+        self._drag_last = None
+        self.setCursor(Qt.CursorShape.CrossCursor if enabled else Qt.CursorShape.ArrowCursor)
+        self.update()
+
+    def cancel_crop_drag(self) -> None:
+        """Discards a provisional gesture without consuming an undo step."""
+        if self._crop_drag is not None:
+            self.crop_boxes = self._crop_drag.boxes
+            self._crop_drag = None
+            self.update()
+            self.crops_changed.emit()
+
+    def delete_crop(self) -> None:
+        """Removes only the selected box."""
+        if self._selected is None or self.dragging_crop:
+            return
+        self._undo.append((self.crop_boxes, self._selected))
+        self.crop_boxes = self.crop_boxes[: self._selected] + self.crop_boxes[self._selected + 1 :]
+        self._selected = None
+        self.update()
+        self.crops_changed.emit()
+
+    def undo_crop(self) -> None:
+        """Restores the boxes before the last completed edit."""
+        if self._undo and not self.dragging_crop:
+            self.crop_boxes, self._selected = self._undo.pop()
+            self.update()
+            self.crops_changed.emit()
+
+    def _crop_rect(self, box: CropBox) -> QRectF:
+        """Projects the exclusive pixel edges to the same coordinates used for painting and hit tests."""
+        x0, y0, x1, y1 = box
+        return QRectF(self.image_to_screen(QPointF(x0, y0)), self.image_to_screen(QPointF(x1, y1)))
+
+    def _begin_crop(self, event: QMouseEvent) -> None:
+        """Selects a corner, box interior, or free drawing area, in that order."""
+        point = event.position()
+        start = self.screen_to_image(point)
+        if not event.modifiers() & Qt.KeyboardModifier.ShiftModifier:
+            if self._selected is not None:
+                rect = self._crop_rect(self.crop_boxes[self._selected])
+                radius = min(CROP_HANDLE_RADIUS, rect.width() / 3, rect.height() / 3)
+                for corner in (rect.topLeft(), rect.topRight(), rect.bottomLeft(), rect.bottomRight()):
+                    offset = point - corner
+                    if max(abs(offset.x()), abs(offset.y())) <= radius:
+                        opposite = self.screen_to_image(rect.center() * 2 - corner)
+                        self._crop_drag = _CropDrag(start, opposite, self.crop_boxes, offset / self.zoom)
+                        return
+            for index in reversed(range(len(self.crop_boxes))):
+                if self._crop_rect(self.crop_boxes[index]).contains(point):
+                    self._selected = index
+                    self._crop_drag = _CropDrag(start, None, self.crop_boxes)
+                    return
+        if self.pixel_at(point) is not None:
+            self._selected = None
+            self._crop_drag = _CropDrag(start, start, self.crop_boxes)
+
+    def _preview_crop(self, point: QPointF) -> None:
+        """Recomputes a drag from its initial state to avoid accumulated rounding errors."""
+        drag = self._crop_drag
+        assert drag is not None and self._image is not None
+        width, height = self._image.size
+        end = self.screen_to_image(point)
+        self.crop_boxes = drag.boxes
+        if end == drag.start:
+            return
+        if drag.anchor is None:
+            assert self._selected is not None
+            x0, y0, x1, y1 = drag.boxes[self._selected]
+            delta = end - drag.start
+            dx = max(-x0, min(round(delta.x()), width - x1))
+            dy = max(-y0, min(round(delta.y()), height - y1))
+            box = (x0 + dx, y0 + dy, x1 + dx, y1 + dy)
+        else:
+            # Snap fractional image coordinates outward, without gaining a pixel from float noise.
+            if drag.grab_offset is not None:
+                end -= drag.grab_offset
+            bounds = QRectF(drag.anchor, end).normalized()
+            if bounds.isEmpty():
+                return
+            x0 = max(0, math.floor(round(bounds.left(), 9)))
+            y0 = max(0, math.floor(round(bounds.top(), 9)))
+            x1 = min(width, math.ceil(round(bounds.right(), 9)))
+            y1 = min(height, math.ceil(round(bounds.bottom(), 9)))
+            if x0 >= x1 or y0 >= y1:
+                return
+            box = (x0, y0, x1, y1)
+        index = self._selected if self._selected is not None else len(drag.boxes)
+        self.crop_boxes = drag.boxes[:index] + (box,) + drag.boxes[index + 1 :]
+
     # ------------------------------- Painting -------------------------------- #
     def paintEvent(self, event: QPaintEvent) -> None:
         """Draws the part of the image, grid and values inside the dirty rect."""
@@ -316,6 +462,7 @@ class PixelCanvas(QWidget):
             return
 
         qimage = self._gray_qimage if self.is_gray or self._color_qimage is None else self._color_qimage
+        assert qimage is not None
         target = QRectF(origin.x() + x0 * zoom, origin.y() + y0 * zoom, (x1 - x0) * zoom, (y1 - y0) * zoom)
         # * Nearest-neighbour when magnifying so each pixel is a flat square; smooth only when shrinking.
         painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, zoom < 1)
@@ -344,6 +491,41 @@ class PixelCanvas(QWidget):
             painter.setPen(hover_pen)
             painter.setBrush(Qt.BrushStyle.NoBrush)
             painter.drawRect(self._cell_rect(*self._hover).adjusted(1, 1, -1, -1))
+
+        if self._crop_mode and self.crop_boxes:
+            self._draw_crops(painter)
+
+    def _draw_crops(self, painter: QPainter) -> None:
+        """Draws numbered pixel dimensions and fixed-size handles above the grid."""
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        painter.setFont(self._value_font)
+        metrics = painter.fontMetrics()
+        active = self._selected
+        if self._crop_drag is not None and len(self.crop_boxes) > len(self._crop_drag.boxes):
+            active = len(self.crop_boxes) - 1
+        for index, box in enumerate(self.crop_boxes):
+            rect = self._crop_rect(box)
+            if not rect.intersects(QRectF(self.rect())):
+                continue
+            color = HOVER_COLOR if index == active else CROP_COLOR
+            painter.setPen(QPen(OUTLINE_COLOR, 4))
+            painter.drawRect(rect)
+            painter.setPen(QPen(color, 2))
+            painter.drawRect(rect)
+            if index == active:
+                for corner in (rect.topLeft(), rect.topRight(), rect.bottomLeft(), rect.bottomRight()):
+                    painter.fillRect(QRectF(corner.x() - 5, corner.y() - 5, 10, 10), OUTLINE_COLOR)
+                    painter.fillRect(QRectF(corner.x() - 4, corner.y() - 4, 8, 8), color)
+
+            x0, y0, x1, y1 = box
+            label = f"{index + 1}  ·  {x1 - x0} × {y1 - y0} px"
+            width, height = metrics.horizontalAdvance(label) + 16, metrics.height() + 8
+            left = max(0, min(rect.left(), self.width() - width))
+            top = rect.top() - height - 6 if rect.top() >= height + 6 else max(0, rect.top() + 6)
+            badge = QRectF(left, min(top, self.height() - height), width, height)
+            painter.fillRect(badge, color)
+            painter.setPen(BACKGROUND_COLOR)
+            painter.drawText(badge, Qt.AlignmentFlag.AlignCenter, label)
 
     def _paint_empty(self, painter: QPainter) -> None:
         """Draws a small pixel mark and a hint when no image is open.
@@ -512,8 +694,14 @@ class PixelCanvas(QWidget):
         self.zoom_by_steps(direction, event.position())
 
     def mousePressEvent(self, event: QMouseEvent) -> None:
-        """Starts a drag-to-pan with the left button."""
+        """Starts a crop gesture or drag-to-pan with the left button."""
         if event.button() == Qt.MouseButton.LeftButton and self._image is not None:
+            if self._crop_mode:
+                self._begin_crop(event)
+                self.crops_changed.emit()
+                self.update()
+                event.accept()
+                return
             self._drag_last = event.position()
             self.setCursor(Qt.CursorShape.ClosedHandCursor)
             event.accept()
@@ -522,7 +710,10 @@ class PixelCanvas(QWidget):
 
     def mouseMoveEvent(self, event: QMouseEvent) -> None:
         """Pans while dragging and tracks the pixel under the pointer."""
-        if self._drag_last is not None:
+        if self.dragging_crop:
+            self._preview_crop(event.position())
+            self.update()
+        elif self._drag_last is not None:
             delta = event.position() - self._drag_last
             self._drag_last = event.position()
             self._center -= delta / self.zoom
@@ -530,7 +721,18 @@ class PixelCanvas(QWidget):
         self._set_hover(self.pixel_at(event.position()))
 
     def mouseReleaseEvent(self, event: QMouseEvent) -> None:
-        """Ends a drag-to-pan."""
+        """Commits a whole drag as one undo step or ends a pan."""
+        if event.button() == Qt.MouseButton.LeftButton and self._crop_drag is not None:
+            self._preview_crop(event.position())
+            if self.crop_boxes != self._crop_drag.boxes:
+                self._undo.append((self._crop_drag.boxes, self._selected))
+                if self._selected is None:
+                    self._selected = len(self.crop_boxes) - 1
+            self._crop_drag = None
+            self.crops_changed.emit()
+            self.update()
+            event.accept()
+            return
         if event.button() == Qt.MouseButton.LeftButton and self._drag_last is not None:
             self._drag_last = None
             self.unsetCursor()

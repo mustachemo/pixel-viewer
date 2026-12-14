@@ -10,6 +10,7 @@ import pytest
 from PIL import Image
 
 # Local
+from pixel_viewer import export
 from pixel_viewer.export import (
     MAX_FPS,
     MIN_FPS,
@@ -20,6 +21,7 @@ from pixel_viewer.export import (
     export_gif,
     export_video,
 )
+from pixel_viewer.images import load_image
 
 
 # ================================== Helpers ================================== #
@@ -62,6 +64,75 @@ def _video_info(path: Path) -> tuple[int, tuple[int, int, int] | None, float]:
         shape = frame.shape
     capture.release()
     return count, shape, fps
+
+
+# ==================================== Crops ================================== #
+@pytest.mark.parametrize("channels", [1, 3, 4])
+@pytest.mark.parametrize("dtype", [np.uint8, np.uint16])
+def test_crops_keep_source_pixels_and_skip_existing_files(tmp_path: Path, channels: int, dtype: type) -> None:
+    """Keep raw mask IDs, color, bit depth and alpha, even across repeated saves."""
+    raw = (np.arange(6 * 5 * channels).reshape(5, 6, channels) * 513).astype(dtype).squeeze()
+    source = tmp_path / "set.1.png"
+    cv2.imwrite(str(source), raw)
+    original = source.read_bytes()
+    image = load_image(source)
+    existing = tmp_path / "set.1_crop_002.png"
+    existing.write_bytes(b"previous crop")
+
+    paths = export.export_crops(image, [(1, 2, 6, 5), (0, 0, 1, 1)], tmp_path)
+
+    assert [path.name for path in paths] == ["set.1_crop_001.png", "set.1_crop_003.png"]
+    for path, expected in zip(paths, (raw[2:5, 1:6], raw[:1, :1]), strict=True):
+        np.testing.assert_array_equal(cv2.imread(str(path), cv2.IMREAD_UNCHANGED), expected, strict=True)
+    assert existing.read_bytes() == b"previous crop"
+    assert source.read_bytes() == original
+
+
+@pytest.mark.parametrize("invalid", [(-1, 0, 1, 2), (1, 0, 1, 2), (0, 0, 7, 4)])
+def test_invalid_crop_batch_writes_nothing(tmp_path: Path, invalid: tuple[int, int, int, int]) -> None:
+    """Validate every box before starting a batch."""
+    image = load_image(_solid(tmp_path, "source.png", (0, 20, 30)))
+    with pytest.raises(ExportError, match="bounds"):
+        export.export_crops(image, [(0, 0, 1, 1), invalid], tmp_path)
+    assert not list(tmp_path.glob("*_crop_*"))
+
+
+def test_crops_reject_changed_dimensions_and_float_data(tmp_path: Path) -> None:
+    """Do not silently export a different size or downcast float pixels."""
+    image = load_image(_solid(tmp_path, "source.tif", (0, 20, 30)))
+    for shape in ((3, 3), (4, 6)):
+        cv2.imwrite(str(image.path), np.zeros(shape, dtype=np.float32))
+        with pytest.raises(ExportError, match="size|bit"):
+            export.export_crops(image, [(0, 0, 1, 1)], tmp_path)
+    assert not list(tmp_path.glob("*_crop_*"))
+
+
+def test_same_size_source_replacement_blocks_save(tmp_path: Path) -> None:
+    """A new image at the same path is not the image the user selected."""
+    image = load_image(_solid(tmp_path, "source.png", (17, 17, 17)))
+    _solid(tmp_path, "new.png", (99, 99, 99)).replace(image.path)
+    with pytest.raises(ExportError, match="changed"):
+        export.export_crops(image, [(0, 0, 3, 3)], tmp_path)
+    assert not list(tmp_path.glob("*_crop_*"))
+
+
+def test_failed_crop_write_keeps_completed_files(tmp_path: Path, mocker) -> None:
+    """Report completed files and clean up only the failed write."""
+    image = load_image(_solid(tmp_path, "source.png", (0, 20, 30)))
+    real_open = Path.open
+
+    def fail_second(path: Path, mode: str):
+        """Simulate a disk error after exclusive creation."""
+        stream = real_open(path, mode)
+        if path.name.endswith("002.png"):
+            mocker.patch.object(stream, "write", side_effect=OSError("disk full"))
+        return stream
+
+    mocker.patch.object(Path, "open", fail_second)
+    with pytest.raises(ExportError, match="source_crop_001.png.*disk full"):
+        export.export_crops(image, [(0, 0, 2, 2), (2, 2, 3, 3)], tmp_path)
+    assert (tmp_path / "source_crop_001.png").is_file()
+    assert not (tmp_path / "source_crop_002.png").exists()
 
 
 # ================================== Destinations ============================= #
