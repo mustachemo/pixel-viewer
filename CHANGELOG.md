@@ -6,6 +6,43 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-14
+
+![Precision Inspector, channel isolation, ROI histogram, and Pixel Ruler demo](https://raw.githubusercontent.com/mustachemo/pixel-viewer/v0.3.0/assets/precision-demo.gif)
+
+### Added
+
+- **Collapsible Precision Inspector (`I` or View → Inspector).** Hidden by default so the canvas stays minimal.
+  Includes a magnified pixel loupe (`5×5`, `9×9`, `15×15`), live `(x, y)` and normalized `(u, v)`, RGB, BGR,
+  normalized `[0, 1]`, HEX, HSV, LAB, alpha, and mask ID readouts.
+- **Pin & Copy (`P`).** Pin hovered pixels into a comparison list, copy pixel readouts as Python/NumPy or JSON,
+  and jump directly to any `(x, y)` coordinate.
+- **ROI Statistics & Histogram.** Live per-channel `min`, `median`, `max`, `mean`, `std`, 256-bin histogram,
+  and mask top-value counts for the selected crop box (or the full image), with **Copy Slice**
+  (`image[y0:y1, x0:x1]`).
+- **Channel isolation & non-destructive display scaling.** Switch between `Original (RGB)`, `Grayscale`, `Red`,
+  `Green`, `Blue`, and `Alpha` (when present), override label-mask detection (`Auto` / `Mask` / `Grayscale`),
+  and adjust display range (`Full dtype`, `Auto min-max`, or manual `Min`/`Max` and `Gamma`) without modifying
+  raw pixel readouts or saved crops.
+- **Pixel Ruler (`M`).** Click-drag between any two pixels to measure Euclidean distance (px), `Δx`, `Δy`, and
+  angle; press `Esc` to clear or exit.
+
+![Precision Inspector with ROI histogram and loupe](https://raw.githubusercontent.com/mustachemo/pixel-viewer/v0.3.0/assets/precision-inspector.png)
+
+![Pixel Ruler measuring distance and angle](https://raw.githubusercontent.com/mustachemo/pixel-viewer/v0.3.0/assets/pixel-ruler.png)
+
+### Changed
+
+- 16-bit and float images now use full-dtype scaling by default instead of per-image min-max stretching so
+  brightness remains directly comparable across frames.
+
+### Fixed
+
+- Fixed label-mask color collisions for IDs `0..255` using a coprime hue step (`47`) so distinct mask IDs
+  never share a color.
+- Preserved alpha channels separately on loaded images without changing `values` shape or breaking RGB/mask
+  workflows.
+
 ## [0.2.0] - 2026-12-14
 
 ### Added
@@ -54,6 +91,7 @@ All notable changes to this project are documented here. The format follows
   shortcuts dialog, open dialogs and drag-and-drop.
 - `pixel-viewer` command with `--gray` and `--version`.
 
-[Unreleased]: https://github.com/mustachemo/pixel-viewer/compare/v0.2.0...HEAD
+[Unreleased]: https://github.com/mustachemo/pixel-viewer/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/mustachemo/pixel-viewer/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/mustachemo/pixel-viewer/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/mustachemo/pixel-viewer/releases/tag/v0.1.0

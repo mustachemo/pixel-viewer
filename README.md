@@ -55,7 +55,7 @@ without losing your place.
 Press **I** (or click **Inspector**) to open the collapsible Precision Inspector panel while keeping the default
 canvas minimal.
 
-<img src="assets/precision-inspector.png" alt="Precision Inspector panel showing Display controls, 9x9 pixel loupe, RGB/BGR/HSV/LAB readout, pinned pixels, and live ROI histogram and statistics" width="800">
+<img src="assets/precision-demo.gif" alt="Toggling the Precision Inspector, pinning pixels, drawing an ROI box with live histogram, isolating channels, and measuring with the Pixel Ruler" width="800">
 
 - **Display controls.** Isolate **Original (RGB)**, **Grayscale**, **Red**, **Green**, **Blue**, or **Alpha**
   (when present), override label-mask detection (`Auto` / `Mask` / `Grayscale`), and adjust display scaling
@@ -65,6 +65,8 @@ canvas minimal.
   or JSON, or jump directly to any `(x, y)` coordinate.
 - **ROI statistics & histogram.** View live per-channel `min`, `median`, `max`, `mean`, `std`, histogram, and
   mask top-value counts for the selected crop box (or the full image), and copy the region as a NumPy slice.
+
+<img src="assets/precision-inspector.png" alt="Precision Inspector panel showing Display controls, 9x9 pixel loupe, RGB/BGR/HSV/LAB readout, pinned pixels, and live ROI histogram and statistics" width="800">
 
 ### Pixel ruler
 
@@ -123,13 +125,13 @@ projects. If your shell cannot find the command afterwards, run `uv tool update-
 **A specific version** (any [release tag](https://github.com/mustachemo/pixel-viewer/releases)):
 
 ```bash
-uv tool install git+https://github.com/mustachemo/pixel-viewer@v0.2.0
+uv tool install git+https://github.com/mustachemo/pixel-viewer@v0.3.0
 ```
 
 **From a release wheel** (no git needed):
 
 ```bash
-uv tool install https://github.com/mustachemo/pixel-viewer/releases/download/v0.2.0/pixel_viewer-0.2.0-py3-none-any.whl
+uv tool install https://github.com/mustachemo/pixel-viewer/releases/download/v0.3.0/pixel_viewer-0.3.0-py3-none-any.whl
 ```
 
 **Try it once without installing:**
@@ -277,8 +279,8 @@ uvx ruff check src tests && uvx ruff format src tests
 2. Commit, then tag and push:
 
    ```bash
-   git tag v0.2.0
-   git push origin main v0.2.0
+   git tag v0.3.0
+   git push origin main v0.3.0
    ```
 
 3. The [release workflow](.github/workflows/release.yml) runs the tests, builds the wheel and source archive, and
